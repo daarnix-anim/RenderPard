@@ -496,6 +496,16 @@ public partial class QueueViewModel : ObservableObject
                     {
                         File.Delete(task.TargetFilePath);
                     }
+
+                    if (task.Preset.ExtractAlphaMask)
+                    {
+                        string ext = Path.GetExtension(task.TargetFilePath);
+                        string maskTarget = task.TargetFilePath.Substring(0, task.TargetFilePath.Length - ext.Length) + "_mask" + ext;
+                        if (File.Exists(maskTarget))
+                        {
+                            File.Delete(maskTarget);
+                        }
+                    }
                 }
                 catch { } // Ignore file locked exceptions
                 toRemove.Add(task);
@@ -518,6 +528,16 @@ public partial class QueueViewModel : ObservableObject
                 if (File.Exists(task.TargetFilePath))
                 {
                     File.Delete(task.TargetFilePath);
+                }
+
+                if (task.Preset.ExtractAlphaMask)
+                {
+                    string ext = Path.GetExtension(task.TargetFilePath);
+                    string maskTarget = task.TargetFilePath.Substring(0, task.TargetFilePath.Length - ext.Length) + "_mask" + ext;
+                    if (File.Exists(maskTarget))
+                    {
+                        File.Delete(maskTarget);
+                    }
                 }
             }
             catch { }

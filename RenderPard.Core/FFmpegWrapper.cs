@@ -674,7 +674,7 @@ public class FFmpegWrapper
         {
             string complexFilter = string.IsNullOrEmpty(filterGraph)
                 ? $"[0:v]fps={task.Preset.GifFps},split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
-                : $"{filterGraph},fps={task.Preset.GifFps},split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse";
+                : $"[0:v]{filterGraph},fps={task.Preset.GifFps},split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse";
             
             sb.Append($"-filter_complex \"{complexFilter}\" ");
             sb.Append("-an "); // GIF has no audio
@@ -696,9 +696,36 @@ public class FFmpegWrapper
         }
         else if (task.Preset.ExtractAlphaMask)
         {
-            string complexFilter = string.IsNullOrEmpty(filterGraph)
-                ? "[0:v]split=2[main][alpha];[main]format=yuv420p[out1];[alpha]alphaextract,format=yuv420p[out2]"
-                : $"{filterGraph},split=2[main][alpha];[main]format=yuv420p[out1];[alpha]alphaextract,format=yuv420p[out2]";
+            // Logical width/height after rotation
+            bool isPortraitRotated = task.Rotation == 90 || task.Rotation == -90 || task.Rotation == 270;
+            int logicalWidth = isPortraitRotated ? task.VideoHeight : task.VideoWidth;
+            int logicalHeight = isPortraitRotated ? task.VideoWidth : task.VideoHeight;
+
+            AspectRatioCategory aspectRatio = AspectRatioCategory.Landscape;
+            if (logicalHeight > logicalWidth) aspectRatio = AspectRatioCategory.Portrait;
+            else if (logicalHeight == logicalWidth) aspectRatio = AspectRatioCategory.Square;
+
+            var geoFilters = BuildGeometryFilters(task, aspectRatio, logicalWidth, logicalHeight);
+            var overlayFilters = BuildOverlayFilters(task, aspectRatio);
+
+            string outPixFmt = (task.Preset.Container == ContainerFormat.MXF || task.Preset.VideoCodec == VideoCodec.XdcamHd422) 
+                ? "format=yuv422p" 
+                : "format=yuv420p";
+
+            var mainFilters = new System.Collections.Generic.List<string>(geoFilters);
+            mainFilters.AddRange(overlayFilters);
+            mainFilters.Add(outPixFmt);
+
+            var maskFilters = new System.Collections.Generic.List<string>();
+            maskFilters.Add("format=yuva420p");
+            maskFilters.Add("alphaextract");
+            maskFilters.AddRange(geoFilters);
+            maskFilters.Add(outPixFmt);
+
+            string mainChain = string.Join(",", mainFilters);
+            string maskChain = string.Join(",", maskFilters);
+
+            string complexFilter = $"[0:v]split=2[in_main][in_alpha];[in_main]{mainChain}[out1];[in_alpha]{maskChain}[out2]";
             
             sb.Append($"-filter_complex \"{complexFilter}\" ");
             
@@ -745,20 +772,11 @@ public class FFmpegWrapper
         return sb.ToString();
     }
 
-    private string BuildFilterGraph(TranscodeTask task)
+    private System.Collections.Generic.List<string> BuildGeometryFilters(TranscodeTask task, AspectRatioCategory aspectRatio, int logicalWidth, int logicalHeight)
     {
         var filters = new System.Collections.Generic.List<string>();
-        
-        // Logical width/height after rotation
-        bool isPortraitRotated = task.Rotation == 90 || task.Rotation == -90 || task.Rotation == 270;
-        int logicalWidth = isPortraitRotated ? task.VideoHeight : task.VideoWidth;
-        int logicalHeight = isPortraitRotated ? task.VideoWidth : task.VideoHeight;
 
-        AspectRatioCategory aspectRatio = AspectRatioCategory.Landscape;
-        if (logicalHeight > logicalWidth) aspectRatio = AspectRatioCategory.Portrait;
-        else if (logicalHeight == logicalWidth) aspectRatio = AspectRatioCategory.Square;
-
-        // 0. Crop filter (Applied first before scaling and watermark)
+        // 0. Crop filter (Applied first before scaling)
         if (task.IsCropped && task.CropWidth > 0 && task.CropHeight > 0)
         {
             int w = Math.Max(2, task.CropWidth & ~1); // ensure even dimensions for YUV420p
@@ -839,6 +857,13 @@ public class FFmpegWrapper
             }
         }
 
+        return filters;
+    }
+
+    private System.Collections.Generic.List<string> BuildOverlayFilters(TranscodeTask task, AspectRatioCategory aspectRatio)
+    {
+        var filters = new System.Collections.Generic.List<string>();
+
         // Local helper for positions
         (string x, string y) GetPosition(Position9 pos, int offset)
         {
@@ -883,6 +908,23 @@ public class FFmpegWrapper
             filters.Add($"drawtext=fontfile='C\\:/Windows/Fonts/consola.ttf':timecode='00\\:00\\:00\\:00':rate={fpsString}:fontsize={style.FontSize}:fontcolor={colorWithAlpha}:x={x}:y={y}:box=1:boxcolor=0x00000044:boxborderw=5");
         }
 
+        return filters;
+    }
+
+    private string BuildFilterGraph(TranscodeTask task)
+    {
+        // Logical width/height after rotation
+        bool isPortraitRotated = task.Rotation == 90 || task.Rotation == -90 || task.Rotation == 270;
+        int logicalWidth = isPortraitRotated ? task.VideoHeight : task.VideoWidth;
+        int logicalHeight = isPortraitRotated ? task.VideoWidth : task.VideoHeight;
+
+        AspectRatioCategory aspectRatio = AspectRatioCategory.Landscape;
+        if (logicalHeight > logicalWidth) aspectRatio = AspectRatioCategory.Portrait;
+        else if (logicalHeight == logicalWidth) aspectRatio = AspectRatioCategory.Square;
+
+        var filters = BuildGeometryFilters(task, aspectRatio, logicalWidth, logicalHeight);
+        filters.AddRange(BuildOverlayFilters(task, aspectRatio));
+
         // 4. Format (Pixel Format)
         if (!task.Preset.ExtractAlphaMask)
         {
@@ -894,6 +936,10 @@ public class FFmpegWrapper
             {
                 // Preserve alpha if present for WebM (VP8/VP9)
                 filters.Add("format=yuva420p|yuv420p");
+            }
+            else if (task.Preset.Container == ContainerFormat.MXF || task.Preset.VideoCodec == VideoCodec.XdcamHd422)
+            {
+                filters.Add("format=yuv422p");
             }
             else
             {
