@@ -5,7 +5,7 @@ namespace RenderPard.UI
 {
     public partial class IconPickerDialog : Window
     {
-        public string SelectedIconName { get; private set; }
+        public string SelectedIconName { get; private set; } = string.Empty;
 
         public IconPickerDialog(IEnumerable<RenderPard.UI.ViewModels.IconItemViewModel> icons, string currentSelected)
         {

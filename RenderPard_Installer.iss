@@ -1,7 +1,7 @@
 [Setup]
 ; App Information
 AppName=RenderPard
-AppVersion=1.6.2
+AppVersion=1.6.3
 AppPublisher=RenderPard
 AppPublisherURL=https://anipard.ru
 AppSupportURL=https://anipard.ru
@@ -18,7 +18,7 @@ CloseApplications=force
 
 ; Output settings
 OutputDir=Output
-OutputBaseFilename=RenderPard_Setup_v1.6.2
+OutputBaseFilename=RenderPard_Setup_v1.6.3
 
 ; Compression
 Compression=lzma2/ultra64
@@ -32,8 +32,21 @@ ArchitecturesInstallIn64BitMode=x64
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; Include all published files
-Source: "PublishOutput\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Use a clean win-x64 publish. Do not ship debug symbols or legacy AnyCPU assets.
+Source: "PublishOutput\*"; Excludes: "*.pdb,runtimes\*,PdfiumViewer.dll,PdfiumViewer.resources.dll"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; Only obsolete files shipped by the previous AnyCPU installer.
+Type: files; Name: "{app}\runtimes\linux-arm64\native\Magick.Native-Q16-arm64.dll.so"
+Type: files; Name: "{app}\runtimes\linux-musl-x64\native\Magick.Native-Q16-x64.dll.so"
+Type: files; Name: "{app}\runtimes\linux-x64\native\Magick.Native-Q16-x64.dll.so"
+Type: files; Name: "{app}\runtimes\osx-arm64\native\Magick.Native-Q16-arm64.dll.dylib"
+Type: files; Name: "{app}\runtimes\osx-x64\native\Magick.Native-Q16-x64.dll.dylib"
+Type: files; Name: "{app}\runtimes\win-arm64\native\Magick.Native-Q16-arm64.dll"
+Type: files; Name: "{app}\runtimes\win-x64\native\Magick.Native-Q16-x64.dll"
+Type: files; Name: "{app}\runtimes\win-x86\native\Magick.Native-Q16-x86.dll"
+Type: files; Name: "{app}\PdfiumViewer.dll"
+Type: files; Name: "{app}\nl\PdfiumViewer.resources.dll"
 
 [Icons]
 ; Start Menu Icon

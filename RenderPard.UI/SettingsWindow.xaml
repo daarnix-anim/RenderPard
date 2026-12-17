@@ -366,9 +366,9 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="6"/>
                                     <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="6"/>
+                                    <RowDefinition Height="Auto" MinHeight="6"/>
                                     <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="6"/>
+                                    <RowDefinition Height="Auto" MinHeight="6"/>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="6"/>
                                     <RowDefinition Height="Auto"/>
@@ -501,6 +501,21 @@
                                         </DataTemplate>
                                     </ComboBox.ItemTemplate>
                                 </ComboBox>
+
+                                <CheckBox Grid.Row="5" Grid.Column="1" Margin="0,6" Content="{DynamicResource FastVp9}"
+                                          IsChecked="{Binding FastVp9}" Foreground="{StaticResource AppTextBrush}"
+                                          ToolTip="{DynamicResource FastVp9Hint}">
+                                    <CheckBox.Style>
+                                        <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding VideoCodec}" Value="{x:Static models:VideoCodec.Vp9}">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </CheckBox.Style>
+                                </CheckBox>
 
                                 <!-- Target Bitrate (Hidden if GIF or Image or Audio or MXF) -->
                                 <TextBlock Grid.Row="6" Grid.Column="0" Text="{DynamicResource TargetBitrate}" VerticalAlignment="Center" Foreground="{StaticResource AppTextSecondaryBrush}" Visibility="{Binding Container, Converter={StaticResource VideoSettingsVisibilityConverter}}"/>

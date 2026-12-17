@@ -87,6 +87,7 @@ public partial class MainWindow : Window
         }
         else
         {
+            _viewModel.Shutdown();
             TrayIcon.Dispose();
         }
     }
@@ -141,7 +142,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var cts = new System.Threading.CancellationTokenSource();
+        using var cts = new System.Threading.CancellationTokenSource();
         var progressWindow = new AddingProgressWindow(cts, filesList.Count);
         
         if (this.IsVisible)
@@ -166,9 +167,15 @@ public partial class MainWindow : Window
             }
         }, cts.Token);
 
-        addTask.ContinueWith(t => Dispatcher.InvokeAsync(() => progressWindow.Close()));
-
+        var closeTask = addTask.ContinueWith(_ => Dispatcher.InvokeAsync(() =>
+        {
+            if (progressWindow.IsVisible) progressWindow.Close();
+        }).Task, TaskScheduler.Default).Unwrap();
         progressWindow.ShowDialog();
+        await closeTask;
+        try { await addTask; }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception ex) { MessageBox.Show(ex.Message, "RenderPard", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
 
     public void OpenTrimWindow(string filePath, Preset? preset = null)

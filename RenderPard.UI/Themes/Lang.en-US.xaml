@@ -253,11 +253,14 @@
     <system:String x:Key="WhatsNewSectionCoreTitle">🎯 About &amp; Core Features:</system:String>
     <system:String x:Key="WhatsNewSectionCoreDesc">RenderPard provides fast batch transcoding and accurate frame-by-frame trimming for video, audio, and photo files with GPU hardware acceleration.</system:String>
     <system:String x:Key="WhatsNewSectionFeaturesTitle">✨ What's New in this Version:</system:String>
-    <system:String x:Key="WhatsNewFeature1">🚀 Interactive Update Process: live progress bar, downloaded MBs, real-time speed (MB/s), ETA and background downloading.</system:String>
-    <system:String x:Key="WhatsNewFeature2">🔍 Manual Update Check: "Check for Updates" button in settings with real-time status feedback.</system:String>
-    <system:String x:Key="WhatsNewFeature3">✂️ Clean Context Menu Icons: eliminated duplicate scissor icons, added signature RenderPard icon for transcoding presets.</system:String>
-    <system:String x:Key="WhatsNewFeature4">↕️ Drag-and-Drop Preset Sorting: easily reorder presets in settings with automatic Windows context menu sync.</system:String>
-    <system:String x:Key="WhatsNewFeature5">⚡ Stability &amp; Optimizations: faster queue processing and improved codec compatibility.</system:String>
+    <system:String x:Key="ParallelExports">Encode two jobs in parallel</system:String>
+    <system:String x:Key="FastVp9">Fast VP9 encoding</system:String>
+    <system:String x:Key="FastVp9Hint">Faster WebM export with a possible reduction in image quality.</system:String>
+    <system:String x:Key="WhatsNewFeature1">Export two compatible MP4 presets in a single pass or enable parallel jobs in General Settings.</system:String>
+    <system:String x:Key="WhatsNewFeature2">Choose fast VP9 encoding for a WebM preset. TGstick checks the final size.</system:String>
+    <system:String x:Key="WhatsNewFeature3">Fixed lossless trimming, audio when joining clips and M4A output.</system:String>
+    <system:String x:Key="WhatsNewFeature4">Joined clips keep the selected output size, overlays and separate alpha mask.</system:String>
+    <system:String x:Key="WhatsNewFeature5">The queue protects output filenames and can be restarted after cancelling.</system:String>
     <system:String x:Key="WhatsNewBtnGetStarted">🚀 Got it, let's go!</system:String>
     <system:String x:Key="WhatsNewBtnGitHub">Full details on GitHub ↗</system:String>
 </ResourceDictionary>

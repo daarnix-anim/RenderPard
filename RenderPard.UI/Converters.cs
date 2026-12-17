@@ -35,7 +35,7 @@ namespace RenderPard.UI
             if (value == null) return string.Empty;
             var key = $"Enum_{value.GetType().Name}_{value}";
             var localized = System.Windows.Application.Current.TryFindResource(key) as string;
-            return localized ?? value.ToString();
+            return localized ?? value.ToString() ?? string.Empty;
         }
 
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
@@ -305,7 +305,7 @@ namespace RenderPard.UI
     }
     public class IconNameToImageSourceConverter : IValueConverter
     {
-        public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+        public object? Convert(object value, Type targetType, object parameter, CultureInfo culture)
         {
             if (value is string iconName && !string.IsNullOrEmpty(iconName))
             {
@@ -486,5 +486,3 @@ namespace RenderPard.UI
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 }
-
-

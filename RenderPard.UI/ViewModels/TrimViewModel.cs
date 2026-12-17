@@ -872,7 +872,9 @@ public partial class TrimViewModel : ObservableObject
         string dir = Path.GetDirectoryName(SourceFilePath) ?? "";
         string fileNameWithoutExt = Path.GetFileNameWithoutExtension(SourceFilePath);
 
-        string ext = GetOutputExtension(preset, IsLosslessCopy && !isMerged);
+        bool isCropped = seg != null ? seg.IsCropped && seg.CropWidth > 0 && seg.CropHeight > 0
+            : IsCropActive && CropWidth > 0 && CropHeight > 0;
+        string ext = GetOutputExtension(preset, IsLosslessCopy && !isMerged && !isCropped);
 
         string suffix = isMerged ? "_merged" : (partIndex.HasValue ? $"_part{partIndex.Value}" : "_trim");
         string targetFileName = $"{fileNameWithoutExt}{suffix}{ext}";
@@ -886,7 +888,6 @@ public partial class TrimViewModel : ObservableObject
             counter++;
         }
 
-        bool isCropped = seg != null ? (seg.IsCropped && seg.CropWidth > 0) : (IsCropActive && CropWidth > 0 && CropHeight > 0);
         int cX = seg != null ? seg.CropX : CropX;
         int cY = seg != null ? seg.CropY : CropY;
         int cW = seg != null ? seg.CropWidth : CropWidth;

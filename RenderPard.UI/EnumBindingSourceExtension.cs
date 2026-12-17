@@ -6,9 +6,9 @@ namespace RenderPard.UI
 {
     public class EnumBindingSourceExtension : MarkupExtension
     {
-        private Type _enumType;
+        private Type? _enumType;
 
-        public Type EnumType
+        public Type? EnumType
         {
             get { return _enumType; }
             set

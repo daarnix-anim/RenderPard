@@ -11,7 +11,7 @@ public static class WebPreCalculator
     
     public static int CalculateVideoBitrateKbps(TranscodeTask task, Preset preset)
     {
-        if (task.DurationSeconds <= 0)
+        if (task.EffectiveDurationSeconds <= 0)
         {
             return preset.TargetVideoBitrateKbps; // fallback
         }
@@ -21,7 +21,7 @@ public static class WebPreCalculator
         double targetSizeMb = preset.MaxSizeMb * 0.95; 
 
         // Total target bitrate in kbps
-        double totalBitrateKbps = (targetSizeMb * 8192) / task.DurationSeconds;
+        double totalBitrateKbps = (targetSizeMb * 8192) / task.EffectiveDurationSeconds;
 
         // Container overhead (approx 2%)
         totalBitrateKbps *= 0.98;
@@ -34,7 +34,7 @@ public static class WebPreCalculator
         else if (task.HasAudio && preset.AudioMode == AudioMode.Copy)
         {
             // If copying, fallback estimate
-            audioBitrateKbps = 128;
+            audioBitrateKbps = task.AudioBitrateKbps > 0 ? task.AudioBitrateKbps : 128;
         }
 
         double videoBitrateKbps = totalBitrateKbps - audioBitrateKbps;

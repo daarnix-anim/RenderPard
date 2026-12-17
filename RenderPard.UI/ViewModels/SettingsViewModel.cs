@@ -16,7 +16,17 @@ public class IconItemViewModel
 
 public partial class SettingsViewModel : ObservableObject
 {
-    private Preset _selectedPreset;
+    private Preset? _selectedPreset;
+    public bool ParallelExports
+    {
+        get => App.Settings.ParallelExports;
+        set
+        {
+            App.Settings.ParallelExports = value;
+            AppSettingsManager.SaveSettings(App.Settings);
+            OnPropertyChanged();
+        }
+    }
     private bool _openFolderOnCompletion;
     private bool _minimizeToTrayOnClose;
     private string _language;
@@ -65,7 +75,7 @@ public partial class SettingsViewModel : ObservableObject
     
     public ObservableCollection<IconItemViewModel> AvailableIcons { get; } = new();
 
-    public Preset SelectedPreset
+    public Preset? SelectedPreset
     {
         get => _selectedPreset;
         set => SetProperty(ref _selectedPreset, value);

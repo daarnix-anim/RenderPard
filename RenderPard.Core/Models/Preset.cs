@@ -267,10 +267,24 @@ public class Preset : ObservableObject
         new TimecodeStyle { AspectRatioRange = AspectRatioCategory.Square }
     };
 
+    // Keep existing presets at their original quality unless fast mode is selected.
+    public bool FastVp9 { get; set; }
+    public int MaxOutputKiB { get; set; }
+
+    public Preset Snapshot()
+    {
+        var copy = Clone();
+        copy.Name = Name;
+        copy.IsBuiltIn = IsBuiltIn;
+        return copy;
+    }
+
     public Preset Clone()
     {
         return new Preset
         {
+            FastVp9 = FastVp9,
+            MaxOutputKiB = MaxOutputKiB,
             Name = Name + " (Copy)",
             IsBuiltIn = false,
             ShowInContextMenu = ShowInContextMenu,

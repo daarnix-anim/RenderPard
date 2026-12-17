@@ -12,8 +12,11 @@ namespace RenderPard.UI.ViewModels;
 
 public partial class QueueViewModel : ObservableObject
 {
-    private readonly FFmpegWrapper _ffmpeg;
-    private readonly CancellationTokenSource _globalCts = new();
+    private FFmpegWrapper _ffmpeg = new();
+    private readonly CancellationTokenSource _lifetime = new();
+    private CancellationTokenSource? _active;
+    private bool _processing;
+    private readonly OutputPaths _paths = new();
 
     public ObservableCollection<TranscodeTask> Tasks { get; } = new();
 
@@ -89,10 +92,8 @@ public partial class QueueViewModel : ObservableObject
 
     public QueueViewModel()
     {
-        _ffmpeg = new FFmpegWrapper(); // Assumes ffmpeg is in PATH or current dir
-        
-        CheckFfmpeg();
-        
+        IsFfmpegMissing = !_ffmpeg.IsAvailable;
+
         IsMenuRegistered = ContextMenuManager.IsRegistered();
         
         // Subscribe to live GitHub background updater events
@@ -101,7 +102,6 @@ public partial class QueueViewModel : ObservableObject
         GitHubUpdater.UpdateFailed += OnUpdateFailed;
         GitHubUpdater.DownloadCancelled += OnUpdateCancelled;
 
-        StartQueueProcessor();
     }
 
     private void OnUpdateDownloadProgressChanged(double progress, long bytesRead, long totalBytes, double speedBytesPerSec)
@@ -166,15 +166,6 @@ public partial class QueueViewModel : ObservableObject
         GitHubUpdater.ApplyUpdateAndRestart();
     }
 
-    private void CheckFfmpeg()
-    {
-        string currentDir = System.AppDomain.CurrentDomain.BaseDirectory;
-        if (!FfmpegDownloader.CheckFfmpegExists(currentDir))
-        {
-            IsFfmpegMissing = true;
-        }
-    }
-
     [RelayCommand]
     private async Task DownloadFfmpegAsync()
     {
@@ -192,11 +183,15 @@ public partial class QueueViewModel : ObservableObject
                 if (p >= 1.0) DownloadStatus = "Extracting files...";
             });
 
-            string currentDir = System.AppDomain.CurrentDomain.BaseDirectory;
-            await downloader.DownloadAndExtractAsync(currentDir, progress, _globalCts.Token);
-            
+            await downloader.DownloadAndExtractAsync(FFmpegWrapper.DownloadFolder, progress, _lifetime.Token);
+            _ffmpeg = new FFmpegWrapper();
+            if (!_ffmpeg.IsAvailable) throw new InvalidDataException("FFmpeg и FFprobe не найдены.");
             IsDownloading = false;
-            // Success, can start processing normally
+            Schedule();
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            IsDownloading = false;
         }
         catch (System.Exception ex)
         {
@@ -318,6 +313,7 @@ public partial class QueueViewModel : ObservableObject
             
             string targetFile = Path.Combine(targetDir, $"{baseFileName}{extension}");
 
+            bool allowOverwrite = false;
             int counter = 1;
             
             string GetNumberedName(int c) => preset.NumberingLogic == Core.Models.NamingMode.Prefix ? $"{c:D2}_{baseFileName}" : $"{baseFileName}_{c:D2}";
@@ -343,6 +339,7 @@ public partial class QueueViewModel : ObservableObject
 
                     if (!App.Settings.CreateSubfolderForFiles)
                     {
+                        allowOverwrite = true;
                         if (_currentBatchOverwriteResult == OverwriteResult.NoToAll) return;
 
                         if (_currentBatchOverwriteResult != OverwriteResult.YesToAll)
@@ -375,79 +372,139 @@ public partial class QueueViewModel : ObservableObject
                 TargetFilePath = targetFile,
                 Preset = preset,
                 OriginalFileName = originalName + Path.GetExtension(originalFileForDir),
+                AllowOverwrite = allowOverwrite,
                 IsTempSource = isTempSource
             };
 
-            Tasks.Add(task);
+            AddTask(task);
         });
     }
 
-    private void StartQueueProcessor()
+    private void RemoveFromQueue(TranscodeTask job)
     {
-        Task.Run(async () =>
+        _paths.Release(job);
+        CleanSource(job);
+        Tasks.Remove(job);
+    }
+
+    private void AddTask(TranscodeTask job)
+    {
+        job.Preset = job.Preset.Snapshot();
+        _paths.Reserve(job);
+        Tasks.Add(job);
+        Schedule();
+    }
+
+    partial void OnIsQueueActiveChanged(bool value)
+    {
+        if (value) Schedule();
+    }
+
+    private bool Ready => IsQueueActive && !IsFfmpegMissing && !IsDownloading && !_lifetime.IsCancellationRequested;
+
+    private void Schedule()
+    {
+        // Queue mutations and selection belong to the WPF dispatcher. Yield once to collect a drop.
+        if (_processing || !Ready) return;
+        _processing = true;
+        _ = ProcessQueueAsync();
+    }
+
+    private async Task ProcessQueueAsync()
+    {
+        await Task.Yield();
+        string? lastOutputDir = null;
+        try
         {
-            bool wasProcessing = false;
-            string? lastOutputDir = null;
-
-            while (!_globalCts.Token.IsCancellationRequested)
+            while (Ready)
             {
-                TranscodeTask? nextTask = null;
-                bool hasPendingOrEncoding = false;
-                
-                // Find next pending task
-                if (IsQueueActive)
+                var first = Tasks.FirstOrDefault(t => t.Status == TranscodeTaskStatus.Pending);
+                if (first == null) break;
+                var batch = new List<TranscodeTask> { first };
+                var other = Tasks.FirstOrDefault(t => t != first && t.Status == TranscodeTaskStatus.Pending &&
+                    FFmpegWrapper.CanShareInput(first, t));
+                // Decode compatible outputs once. Independent files can optionally use two workers.
+                if (other == null && App.Settings.ParallelExports)
+                    other = Tasks.FirstOrDefault(t => t != first && t.Status == TranscodeTaskStatus.Pending);
+                if (other != null) batch.Add(other);
+
+                using var batchCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+                _active = batchCts;
+                var ct = batchCts.Token;
+                foreach (var job in batch) job.Status = TranscodeTaskStatus.Probing;
+                try
                 {
-                    foreach (var task in Tasks)
+                    await Task.WhenAll(batch.Select(job => Task.Run(() => _ffmpeg.ProbeTaskAsync(job, ct), ct)));
+                    ct.ThrowIfCancellationRequested();
+                    var valid = batch.Where(j => j.Status != TranscodeTaskStatus.Failed).ToArray();
+                    foreach (var job in valid)
+                        if (job.Preset.MatchSourceProperties) _paths.Reserve(job);
+                    if (valid.Length == 2 && FFmpegWrapper.CanShareInput(valid[0], valid[1]))
+                        await Task.Run(() => _ffmpeg.RunBatchAsync(valid, ct));
+                    else
+                        await Task.WhenAll(valid.Select(job => Task.Run(() => _ffmpeg.RunEncodeAsync(job, ct))));
+                    if (!ct.IsCancellationRequested)
                     {
-                        if (task.Status == TranscodeTaskStatus.Pending || task.Status == TranscodeTaskStatus.Encoding || task.Status == TranscodeTaskStatus.Probing)
-                        {
-                            hasPendingOrEncoding = true;
-                        }
-                        if (task.Status == TranscodeTaskStatus.Pending && !IsFfmpegMissing && !IsDownloading)
-                        {
-                            if (nextTask == null) nextTask = task;
-                        }
+                        var last = valid.LastOrDefault(j => j.Status == TranscodeTaskStatus.Completed);
+                        if (last != null) lastOutputDir = Path.GetDirectoryName(last.TargetFilePath);
                     }
                 }
-
-                if (nextTask != null)
+                catch (Exception ex)
                 {
-                    wasProcessing = true;
-                    lastOutputDir = Path.GetDirectoryName(nextTask.TargetFilePath);
-
-                    nextTask.Status = TranscodeTaskStatus.Probing;
-                    await _ffmpeg.ProbeTaskAsync(nextTask);
-
-                    if (nextTask.Status != TranscodeTaskStatus.Failed)
+                    foreach (var job in batch.Where(j => j.Status != TranscodeTaskStatus.Completed))
                     {
-                        await _ffmpeg.RunEncodeAsync(nextTask, _globalCts.Token);
-                    }
-
-                    if (nextTask.IsTempSource && File.Exists(nextTask.SourceFilePath))
-                    {
-                        try { File.Delete(nextTask.SourceFilePath); } catch { }
+                        job.Status = ct.IsCancellationRequested ? TranscodeTaskStatus.Cancelled : TranscodeTaskStatus.Failed;
+                        job.ErrorMessage = ct.IsCancellationRequested ? "" : ex.Message;
                     }
                 }
-                else
+                finally
                 {
-                    if (wasProcessing && !hasPendingOrEncoding)
+                    if (ct.IsCancellationRequested) lastOutputDir = null;
+                    _active = null;
+                    foreach (var job in batch)
                     {
-                        wasProcessing = false;
-                        if (App.Settings.OpenFolderOnCompletion && App.Settings.CreateSubfolderForFiles && !string.IsNullOrEmpty(lastOutputDir) && Directory.Exists(lastOutputDir))
-                        {
-                            System.Diagnostics.Process.Start("explorer.exe", lastOutputDir);
-                        }
+                        if (job.Status != TranscodeTaskStatus.Completed) _paths.Release(job);
+                        CleanSource(job);
                     }
-                    await Task.Delay(1000, _globalCts.Token);
                 }
             }
-        });
+
+            if (Ready && App.Settings.OpenFolderOnCompletion && App.Settings.CreateSubfolderForFiles &&
+                lastOutputDir != null && Directory.Exists(lastOutputDir))
+            {
+                try { System.Diagnostics.Process.Start("explorer.exe", lastOutputDir); }
+                catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+            }
+        }
+        finally { _processing = false; }
+    }
+
+    private static void CleanSource(TranscodeTask job)
+    {
+        if (job.IsTempSource) OutputPaths.TryDelete(job.SourceFilePath);
     }
 
     [RelayCommand]
     private void CancelAll()
     {
-        _globalCts.Cancel();
+        IsQueueActive = false;
+        _active?.Cancel();
+        foreach (var job in Tasks.Where(t => t.Status == TranscodeTaskStatus.Pending))
+        {
+            job.Status = TranscodeTaskStatus.Cancelled;
+            _paths.Release(job);
+            CleanSource(job);
+        }
+    }
+
+    public void Shutdown()
+    {
+        CancelAll();
+        _lifetime.Cancel();
+        GitHubUpdater.DownloadProgressChanged -= OnUpdateDownloadProgressChanged;
+        GitHubUpdater.UpdateReady -= OnUpdateReady;
+        GitHubUpdater.UpdateFailed -= OnUpdateFailed;
+        GitHubUpdater.DownloadCancelled -= OnUpdateCancelled;
     }
 
     [RelayCommand]
@@ -459,9 +516,9 @@ public partial class QueueViewModel : ObservableObject
     [RelayCommand]
     private void RemoveTask(TranscodeTask task)
     {
-        if (task != null)
+        if (task != null && task.Status is not (TranscodeTaskStatus.Encoding or TranscodeTaskStatus.Probing))
         {
-            Tasks.Remove(task);
+            RemoveFromQueue(task);
         }
     }
 
@@ -478,71 +535,28 @@ public partial class QueueViewModel : ObservableObject
         }
         foreach(var t in toRemove)
         {
-            Tasks.Remove(t);
+            RemoveFromQueue(t);
         }
     }
 
     [RelayCommand]
     private void UndoAll()
     {
-        var toRemove = new System.Collections.Generic.List<TranscodeTask>();
-        foreach (var task in Tasks)
-        {
-            if (task.Status == TranscodeTaskStatus.Completed)
-            {
-                try
-                {
-                    if (File.Exists(task.TargetFilePath))
-                    {
-                        File.Delete(task.TargetFilePath);
-                    }
-
-                    if (task.Preset.ExtractAlphaMask)
-                    {
-                        string ext = Path.GetExtension(task.TargetFilePath);
-                        string maskTarget = task.TargetFilePath.Substring(0, task.TargetFilePath.Length - ext.Length) + "_mask" + ext;
-                        if (File.Exists(maskTarget))
-                        {
-                            File.Delete(maskTarget);
-                        }
-                    }
-                }
-                catch { } // Ignore file locked exceptions
-                toRemove.Add(task);
-            }
-        }
-        foreach (var t in toRemove)
-        {
-            Tasks.Remove(t);
-        }
+        foreach (var task in Tasks.Where(t => t.Status == TranscodeTaskStatus.Completed).ToArray())
+            UndoTask(task);
     }
 
     [RelayCommand]
     private void UndoTask(TranscodeTask task)
     {
-        if (task == null) return;
-        if (task.Status == TranscodeTaskStatus.Completed)
+        if (task == null || task.Status != TranscodeTaskStatus.Completed) return;
+        try
         {
-            try
-            {
-                if (File.Exists(task.TargetFilePath))
-                {
-                    File.Delete(task.TargetFilePath);
-                }
-
-                if (task.Preset.ExtractAlphaMask)
-                {
-                    string ext = Path.GetExtension(task.TargetFilePath);
-                    string maskTarget = task.TargetFilePath.Substring(0, task.TargetFilePath.Length - ext.Length) + "_mask" + ext;
-                    if (File.Exists(maskTarget))
-                    {
-                        File.Delete(maskTarget);
-                    }
-                }
-            }
-            catch { }
+            File.Delete(task.TargetFilePath);
+            if (task.WritesMask) File.Delete(task.MaskPath);
+            RemoveFromQueue(task);
         }
-        Tasks.Remove(task);
+        catch (Exception ex) { task.ErrorMessage = ex.Message; }
     }
 
     [RelayCommand]
@@ -603,7 +617,7 @@ public partial class QueueViewModel : ObservableObject
         {
             foreach (var t in trimWindow.CreatedTasks)
             {
-                Tasks.Add(t);
+                AddTask(t);
             }
             if (trimWindow.StartImmediately && !IsQueueActive)
             {
@@ -615,33 +629,20 @@ public partial class QueueViewModel : ObservableObject
     [RelayCommand]
     public void TrimTask(TranscodeTask task)
     {
-        if (task == null || string.IsNullOrEmpty(task.SourceFilePath)) return;
+        if (task == null || task.IsTempSource || string.IsNullOrEmpty(task.SourceFilePath) ||
+            task.Status is TranscodeTaskStatus.Encoding or TranscodeTaskStatus.Probing) return;
 
         var trimWindow = new TrimWindow(task.SourceFilePath, task.Preset)
         {
             Owner = System.Windows.Application.Current.MainWindow
         };
 
+        // A modal window pumps dispatcher messages. Do not edit a job that started while it was open.
         if (trimWindow.ShowDialog() == true && trimWindow.CreatedTasks.Count > 0)
         {
-            var first = trimWindow.CreatedTasks[0];
-            task.TrimStartSeconds = first.TrimStartSeconds;
-            task.TrimEndSeconds = first.TrimEndSeconds;
-            task.Preset = first.Preset;
-            task.IsLosslessCopy = first.IsLosslessCopy;
-            task.TargetFilePath = first.TargetFilePath;
-            task.Segments = first.Segments;
-            task.IsCropped = first.IsCropped;
-            task.CropX = first.CropX;
-            task.CropY = first.CropY;
-            task.CropWidth = first.CropWidth;
-            task.CropHeight = first.CropHeight;
-            task.Status = TranscodeTaskStatus.Pending;
-
-            for (int i = 1; i < trimWindow.CreatedTasks.Count; i++)
-            {
-                Tasks.Add(trimWindow.CreatedTasks[i]);
-            }
+            if (task.Status is TranscodeTaskStatus.Pending or TranscodeTaskStatus.Cancelled or TranscodeTaskStatus.Failed)
+                RemoveFromQueue(task);
+            foreach (var created in trimWindow.CreatedTasks) AddTask(created);
 
             if (trimWindow.StartImmediately && !IsQueueActive)
             {

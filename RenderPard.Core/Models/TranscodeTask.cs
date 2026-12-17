@@ -22,6 +22,15 @@ public partial class TranscodeTask : ObservableObject
 
     public string OriginalFileName { get; set; } = string.Empty;
     
+    public bool AllowOverwrite { get; set; }
+    public bool WritesMask => !IsLosslessCopy && Preset.ExtractAlphaMask && Preset.IsVideoPreset && Preset.Container != ContainerFormat.Gif;
+    public string MaskPath => OutputPaths.Mask(TargetFilePath);
+    public bool IsPortraitRotated => Math.Abs(Rotation % 180) == 90;
+    public int DisplayWidth => IsPortraitRotated ? VideoHeight : VideoWidth;
+    public int DisplayHeight => IsPortraitRotated ? VideoWidth : VideoHeight;
+    public bool HasAlphaTag { get; set; }
+    public int AudioBitrateKbps { get; set; }
+
     public bool IsTempSource { get; set; } = false;
 
     [ObservableProperty]

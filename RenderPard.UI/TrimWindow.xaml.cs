@@ -16,6 +16,9 @@ public partial class TrimWindow : Window
     private bool _isDraggingCropBox;
     private Point _lastCropMousePosition;
     private string? _tempPreviewFilePath;
+    private readonly CancellationTokenSource _preview = new();
+    private bool _hasSourceSize;
+    private bool _tryRemux;
 
     public TranscodeTask? CreatedTask => _viewModel.CreatedTasks.FirstOrDefault();
     public System.Collections.Generic.List<TranscodeTask> CreatedTasks => _viewModel.CreatedTasks;
@@ -68,24 +71,32 @@ public partial class TrimWindow : Window
             // Fallback metadata probe via FFprobe for instant duration/resolution
             var probeTask = new TranscodeTask { SourceFilePath = _viewModel.SourceFilePath };
             var ffmpeg = new RenderPard.Core.FFmpegWrapper();
-            await ffmpeg.ProbeTaskAsync(probeTask);
+            var ct = _preview.Token;
+            await ffmpeg.ProbeTaskAsync(probeTask, ct);
+            ct.ThrowIfCancellationRequested();
             if (probeTask.DurationSeconds > 0 && _viewModel.TotalDurationSeconds <= 0)
             {
                 _viewModel.TotalDurationSeconds = probeTask.DurationSeconds;
                 if (probeTask.VideoWidth > 0 && probeTask.VideoHeight > 0)
                 {
-                    _viewModel.SetSourceResolution(probeTask.VideoWidth, probeTask.VideoHeight);
+                    _viewModel.SetSourceResolution(probeTask.DisplayWidth, probeTask.DisplayHeight);
+                    _hasSourceSize = true;
                 }
                 UpdateTimelineVisuals();
             }
 
             string mediaToLoad = _viewModel.SourceFilePath;
 
-            // Generate an instant fast preview remux for video files to guarantee 100% playable MP4 stream with faststart headers
-            // (Takes <300ms for DASH YouTube files, MKV, WebM, etc. and eliminates black screens in WPF MediaElement)
-            if (!isAudio)
+            _tryRemux = ext == ".mp4" && probeTask.SourceVideoCodec == "h264" &&
+                        (!probeTask.HasAudio || probeTask.SourceAudioCodec == "aac");
+            if (!isAudio && !_tryRemux)
             {
-                string? remuxPath = await ffmpeg.GenerateFastPreviewRemuxAsync(_viewModel.SourceFilePath);
+                string? remuxPath = await ffmpeg.GenerateFastPreviewRemuxAsync(_viewModel.SourceFilePath, ct);
+                if (ct.IsCancellationRequested)
+                {
+                    if (remuxPath != null) RenderPard.Core.OutputPaths.TryDelete(remuxPath);
+                    return;
+                }
                 if (!string.IsNullOrEmpty(remuxPath) && File.Exists(remuxPath))
                 {
                     _tempPreviewFilePath = remuxPath;
@@ -97,13 +108,14 @@ public partial class TrimWindow : Window
             PlayerMediaElement.Play();
 
             // Give DirectX surface 60ms to initialize and present the first video frame, then pause
-            await Task.Delay(60);
+            await Task.Delay(60, ct);
             if (!_viewModel.IsPlaying)
             {
                 PlayerMediaElement.Pause();
                 PlayerMediaElement.Position = TimeSpan.Zero;
             }
         }
+        catch (OperationCanceledException) when (_preview.IsCancellationRequested) { }
         catch (Exception ex)
         {
             MessageBox.Show($"Не удалось открыть медиафайл: {ex.Message}", "Ошибка", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -120,7 +132,7 @@ public partial class TrimWindow : Window
 
         if (PlayerMediaElement.NaturalVideoWidth > 0 && PlayerMediaElement.NaturalVideoHeight > 0)
         {
-            _viewModel.SetSourceResolution(PlayerMediaElement.NaturalVideoWidth, PlayerMediaElement.NaturalVideoHeight);
+            if (!_hasSourceSize) _viewModel.SetSourceResolution(PlayerMediaElement.NaturalVideoWidth, PlayerMediaElement.NaturalVideoHeight);
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(UpdateCropVisuals));
         }
 
@@ -131,9 +143,26 @@ public partial class TrimWindow : Window
         }
     }
 
-    private void PlayerMediaElement_MediaFailed(object? sender, ExceptionRoutedEventArgs e)
+    private async void PlayerMediaElement_MediaFailed(object? sender, ExceptionRoutedEventArgs e)
     {
-        System.Diagnostics.Debug.WriteLine($"MediaElement failed: {e.ErrorException?.Message}");
+        if (!_tryRemux || _preview.IsCancellationRequested) return;
+        _tryRemux = false;
+        try
+        {
+            _tempPreviewFilePath = await new RenderPard.Core.FFmpegWrapper()
+                .GenerateFastPreviewRemuxAsync(_viewModel.SourceFilePath, _preview.Token);
+            if (_tempPreviewFilePath == null) return;
+            if (_preview.IsCancellationRequested)
+            {
+                RenderPard.Core.OutputPaths.TryDelete(_tempPreviewFilePath);
+                return;
+            }
+            PlayerMediaElement.Source = new Uri(_tempPreviewFilePath);
+            PlayerMediaElement.Play();
+            await Task.Delay(60, _preview.Token);
+            if (!_viewModel.IsPlaying) PlayerMediaElement.Pause();
+        }
+        catch (OperationCanceledException) when (_preview.IsCancellationRequested) { }
     }
 
     private void PlayerViewport_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -1221,6 +1250,7 @@ public partial class TrimWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _preview.Cancel();
         _playbackTimer.Stop();
         try
         {

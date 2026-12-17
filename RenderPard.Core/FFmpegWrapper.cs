@@ -1,426 +1,112 @@
-using System;
-using System.Diagnostics;
 using System.Globalization;
-using System.IO;
 using System.Text;
-using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
 using RenderPard.Core.Models;
 
 namespace RenderPard.Core;
 
-public class FFmpegWrapper
+public partial class FFmpegWrapper
 {
-    private readonly string _ffmpegPath;
-    private readonly string _ffprobePath;
-    
-    public static string ResolveFfmpegPath()
+    private static string Number(double value) => value.ToString("0.######", CultureInfo.InvariantCulture);
+
+    private static string Input(TranscodeTask task)
     {
-        string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-        string direct = Path.Combine(baseDir, "ffmpeg.exe");
-        if (File.Exists(direct)) return direct;
-
-        string subDir = Path.Combine(baseDir, "ffmpeg", "ffmpeg.exe");
-        if (File.Exists(subDir)) return subDir;
-
-        string localApp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RenderPard", "ffmpeg", "ffmpeg.exe");
-        if (File.Exists(localApp)) return localApp;
-
-        if (File.Exists(@"C:\Program Files\FFmpeg\ffmpeg.exe")) return @"C:\Program Files\FFmpeg\ffmpeg.exe";
-
-        return "ffmpeg.exe";
-    }
-
-    public static string ResolveFfprobePath()
-    {
-        string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-        string direct = Path.Combine(baseDir, "ffprobe.exe");
-        if (File.Exists(direct)) return direct;
-
-        string subDir = Path.Combine(baseDir, "ffmpeg", "ffprobe.exe");
-        if (File.Exists(subDir)) return subDir;
-
-        string localApp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RenderPard", "ffmpeg", "ffprobe.exe");
-        if (File.Exists(localApp)) return localApp;
-
-        if (File.Exists(@"C:\Program Files\FFmpeg\ffprobe.exe")) return @"C:\Program Files\FFmpeg\ffprobe.exe";
-
-        return "ffprobe.exe";
-    }
-
-    public FFmpegWrapper(string? ffmpegPath = null, string? ffprobePath = null)
-    {
-        _ffmpegPath = !string.IsNullOrEmpty(ffmpegPath) ? ffmpegPath : ResolveFfmpegPath();
-        _ffprobePath = !string.IsNullOrEmpty(ffprobePath) ? ffprobePath : ResolveFfprobePath();
-    }
-
-    public async Task<string?> GenerateFastPreviewRemuxAsync(string sourceFilePath, CancellationToken ct = default)
-    {
-        if (string.IsNullOrEmpty(sourceFilePath) || !File.Exists(sourceFilePath)) return null;
-
-        string tempPath = Path.Combine(Path.GetTempPath(), $"renderpard_preview_{Guid.NewGuid():N}.mp4");
-        try
-        {
-            using var process = new Process();
-            process.StartInfo.FileName = _ffmpegPath;
-            process.StartInfo.Arguments = $"-y -i \"{sourceFilePath}\" -c copy -movflags +faststart \"{tempPath}\"";
-            process.StartInfo.UseShellExecute = false;
-            process.StartInfo.CreateNoWindow = true;
-            process.Start();
-
-            await process.WaitForExitAsync(ct);
-            if (File.Exists(tempPath) && new FileInfo(tempPath).Length > 1000)
-            {
-                return tempPath;
-            }
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Fast preview remux failed: {ex.Message}");
-        }
-
-        // If stream-copy failed (e.g. non-H264/AAC in WebM or MKV), generate fast low-res 720p H.264 preview
-        try
-        {
-            using var process = new Process();
-            process.StartInfo.FileName = _ffmpegPath;
-            process.StartInfo.Arguments = $"-y -i \"{sourceFilePath}\" -vf \"scale='min(1280,iw)':-2,format=yuv420p\" -c:v libx264 -preset ultrafast -crf 28 -an -movflags +faststart \"{tempPath}\"";
-            process.StartInfo.UseShellExecute = false;
-            process.StartInfo.CreateNoWindow = true;
-            process.Start();
-
-            await process.WaitForExitAsync(ct);
-            if (File.Exists(tempPath) && new FileInfo(tempPath).Length > 1000)
-            {
-                return tempPath;
-            }
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Ultrafast proxy preview failed: {ex.Message}");
-        }
-
-        if (File.Exists(tempPath))
-        {
-            try { File.Delete(tempPath); } catch { }
-        }
-        return null;
-    }
-
-    public class GpuCapabilities
-    {
-        public bool HasNvenc { get; set; }
-        public bool HasQsv { get; set; }
-        public bool HasAmf { get; set; }
-    }
-
-    public async Task<GpuCapabilities> DetectGpuCapabilitiesAsync()
-    {
-        var caps = new GpuCapabilities();
-        try
-        {
-            using var process = new Process();
-            process.StartInfo.FileName = _ffmpegPath;
-            process.StartInfo.Arguments = "-encoders";
-            process.StartInfo.UseShellExecute = false;
-            process.StartInfo.RedirectStandardOutput = true;
-            process.StartInfo.CreateNoWindow = true;
-
-            process.Start();
-            string output = await process.StandardOutput.ReadToEndAsync();
-            await process.WaitForExitAsync();
-
-            caps.HasNvenc = output.Contains("h264_nvenc", StringComparison.OrdinalIgnoreCase) || output.Contains("hevc_nvenc", StringComparison.OrdinalIgnoreCase);
-            caps.HasQsv = output.Contains("h264_qsv", StringComparison.OrdinalIgnoreCase) || output.Contains("hevc_qsv", StringComparison.OrdinalIgnoreCase);
-            caps.HasAmf = output.Contains("h264_amf", StringComparison.OrdinalIgnoreCase) || output.Contains("hevc_amf", StringComparison.OrdinalIgnoreCase);
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"Failed to detect GPU encoders: {ex.Message}");
-        }
-        return caps;
-    }
-
-    public async Task<bool> IsNvencAvailableAsync()
-    {
-        var caps = await DetectGpuCapabilitiesAsync();
-        return caps.HasNvenc;
-    }
-
-    public async Task ProbeTaskAsync(TranscodeTask task)
-    {
-        try
-        {
-            using var process = new Process();
-            process.StartInfo.FileName = _ffprobePath;
-            process.StartInfo.Arguments = $"-v quiet -print_format json -show_format -show_streams \"{task.SourceFilePath}\"";
-            process.StartInfo.UseShellExecute = false;
-            process.StartInfo.RedirectStandardOutput = true;
-            process.StartInfo.CreateNoWindow = true;
-
-            process.Start();
-            string output = await process.StandardOutput.ReadToEndAsync();
-            await process.WaitForExitAsync();
-
-            using var doc = JsonDocument.Parse(output);
-            var format = doc.RootElement.GetProperty("format");
-            
-            if (format.TryGetProperty("duration", out var durationProp))
-            {
-                if (double.TryParse(durationProp.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out double dur))
-                {
-                    task.DurationSeconds = dur;
-                }
-            }
-
-            if (format.TryGetProperty("format_name", out var formatNameProp))
-            {
-                task.SourceContainer = formatNameProp.GetString() ?? "";
-            }
-
-            if (format.TryGetProperty("bit_rate", out var bitRateProp))
-            {
-                if (int.TryParse(bitRateProp.GetString(), out int br))
-                {
-                    task.SourceVideoBitrateKbps = br / 1000;
-                }
-            }
-
-            var streams = doc.RootElement.GetProperty("streams");
-            foreach (var stream in streams.EnumerateArray())
-            {
-                string? codecType = stream.GetProperty("codec_type").GetString();
-                if (codecType == "video")
-                {
-                    if (stream.TryGetProperty("codec_name", out var codecNameProp))
-                    {
-                        task.SourceVideoCodec = codecNameProp.GetString() ?? "";
-                    }
-                    if (task.SourceVideoBitrateKbps == 0 && stream.TryGetProperty("bit_rate", out var streamBitRateProp))
-                    {
-                        if (int.TryParse(streamBitRateProp.GetString(), out int br))
-                        {
-                            task.SourceVideoBitrateKbps = br / 1000;
-                        }
-                    }
-                    task.VideoWidth = stream.GetProperty("width").GetInt32();
-                    task.VideoHeight = stream.GetProperty("height").GetInt32();
-                    
-                    if (stream.TryGetProperty("avg_frame_rate", out var fpsProp))
-                    {
-                        var fpsParts = fpsProp.GetString()?.Split('/');
-                        if (fpsParts.Length == 2 && double.TryParse(fpsParts[0], out double num) && double.TryParse(fpsParts[1], out double den) && den != 0)
-                        {
-                            task.Fps = num / den;
-                        }
-                    }
-
-                    if (stream.TryGetProperty("tags", out var tags) && tags.TryGetProperty("rotate", out var rotateProp))
-                    {
-                        if (int.TryParse(rotateProp.GetString(), out int rotation))
-                        {
-                            task.Rotation = rotation;
-                        }
-                    }
-                }
-                else if (codecType == "audio")
-                {
-                    task.HasAudio = true;
-                    if (stream.TryGetProperty("codec_name", out var codecNameProp))
-                    {
-                        task.SourceAudioCodec = codecNameProp.GetString() ?? "";
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            task.ErrorMessage = $"Failed to probe: {ex.Message}";
-            task.Status = TranscodeTaskStatus.Failed;
-        }
-    }
-
-    public string BuildFfmpegArguments(TranscodeTask task)
-    {
-        var sb = new StringBuilder();
-        sb.Append("-y "); // overwrite
-        sb.Append("-progress pipe:2 "); // Progress formatting
-        
-        // Override logic if MatchSourceProperties is true
-        if (task.Preset.MatchSourceProperties && !task.Preset.IsImagePreset)
-        {
-            if (task.SourceVideoBitrateKbps > 0)
-                task.Preset.TargetVideoBitrateKbps = task.SourceVideoBitrateKbps;
-            
-            string sc = task.SourceContainer.ToLower();
-            if (sc.Contains("mp4")) task.Preset.Container = ContainerFormat.Mp4;
-            else if (sc.Contains("mov")) task.Preset.Container = ContainerFormat.Mp4;
-            else if (sc.Contains("webm")) task.Preset.Container = ContainerFormat.WebM;
-            else if (sc.Contains("gif")) task.Preset.Container = ContainerFormat.Gif;
-            
-            string svc = task.SourceVideoCodec.ToLower();
-            if (svc == "h264") task.Preset.VideoCodec = VideoCodec.H264_Nvenc;
-            else if (svc == "hevc") task.Preset.VideoCodec = VideoCodec.H265_Nvenc;
-            else if (svc == "av1") task.Preset.VideoCodec = VideoCodec.Av1_Nvenc;
-            else if (svc == "vp8") task.Preset.VideoCodec = VideoCodec.Vp8;
-            else if (svc == "vp9") task.Preset.VideoCodec = VideoCodec.Vp9;
-            else if (svc == "gif") task.Preset.VideoCodec = VideoCodec.Gif;
-            
-            if (task.HasAudio)
-            {
-                task.Preset.AudioMode = AudioMode.Copy;
-            }
-        }
-
-        if (task.IsMultiSegmentMerge && task.Segments != null && task.Segments.Count > 1)
-        {
-            var filterSb = new StringBuilder();
-            int segCount = task.Segments.Count;
-            bool hasAudio = task.HasAudio && task.Preset.AudioMode != AudioMode.None;
-
-            for (int i = 0; i < segCount; i++)
-            {
-                var seg = task.Segments[i];
-                string startStr = seg.StartSeconds.ToString("0.###", CultureInfo.InvariantCulture);
-                string endStr = seg.EndSeconds.ToString("0.###", CultureInfo.InvariantCulture);
-
-                string vPrep = "";
-                if (seg.IsCropped && seg.CropWidth > 0 && seg.CropHeight > 0)
-                {
-                    int w = Math.Max(2, seg.CropWidth & ~1);
-                    int h = Math.Max(2, seg.CropHeight & ~1);
-                    int x = Math.Max(0, seg.CropX & ~1);
-                    int y = Math.Max(0, seg.CropY & ~1);
-                    vPrep = $"crop={w}:{h}:{x}:{y},";
-                }
-                else if (task.IsCropped && task.CropWidth > 0 && task.CropHeight > 0)
-                {
-                    int w = Math.Max(2, task.CropWidth & ~1);
-                    int h = Math.Max(2, task.CropHeight & ~1);
-                    int x = Math.Max(0, task.CropX & ~1);
-                    int y = Math.Max(0, task.CropY & ~1);
-                    vPrep = $"crop={task.CropWidth}:{task.CropHeight}:{task.CropX}:{task.CropY},";
-                }
-
-                filterSb.Append($"[0:v]{vPrep}trim=start={startStr}:end={endStr},setpts=PTS-STARTPTS[v{i}];");
-                if (hasAudio)
-                {
-                    filterSb.Append($"[0:a]atrim=start={startStr}:end={endStr},asetpts=PTS-STARTPTS[a{i}];");
-                }
-            }
-
-            for (int i = 0; i < segCount; i++)
-            {
-                filterSb.Append($"[v{i}]");
-                if (hasAudio)
-                {
-                    filterSb.Append($"[a{i}]");
-                }
-            }
-
-            if (hasAudio)
-            {
-                filterSb.Append($"concat=n={segCount}:v=1:a=1[concatv][outa];");
-            }
-            else
-            {
-                filterSb.Append($"concat=n={segCount}:v=1:a=0[concatv];");
-            }
-
-            // Pixel format for maximum player compatibility
-            if (task.Preset.Container == ContainerFormat.WebM)
-            {
-                filterSb.Append("[concatv]format=yuva420p|yuv420p[outv]");
-            }
-            else if (task.Preset.Container == ContainerFormat.MXF || task.Preset.VideoCodec == VideoCodec.XdcamHd422)
-            {
-                filterSb.Append("[concatv]format=yuv422p[outv]");
-            }
-            else
-            {
-                filterSb.Append("[concatv]format=yuv420p[outv]");
-            }
-
-            sb.Append($"-i \"{task.SourceFilePath}\" ");
-            sb.Append($"-filter_complex \"{filterSb}\" ");
-            sb.Append("-map \"[outv]\" ");
-            if (hasAudio)
-            {
-                sb.Append("-map \"[outa]\" ");
-                AppendAudioOptions(sb);
-            }
-            else
-            {
-                sb.Append("-an ");
-            }
-
-            if (task.Preset.MaxDurationSeconds > 0)
-            {
-                sb.Append($"-t {task.Preset.MaxDurationSeconds.ToString("0.###", CultureInfo.InvariantCulture)} ");
-            }
-
-            AppendVideoOptions(sb);
-            AppendContainerOption(sb);
-
-            string targetExt = Path.GetExtension(task.TargetFilePath).ToLower();
-            if (targetExt is ".mp4" or ".mov" || task.Preset.Container == ContainerFormat.Mp4)
-            {
-                sb.Append("-movflags +faststart ");
-            }
-
-            sb.Append($"\"{task.TargetFilePath}.part\"");
-            return sb.ToString();
-        }
-
+        var input = new StringBuilder("-nostdin -hide_banner -loglevel error -nostats -progress pipe:2 -n ");
         if (!task.IsMultiSegmentMerge)
         {
-            if (task.IsTrimmed)
+            double start = task.TrimStartSeconds ?? 0;
+            if (start > 0) input.Append($"-ss {Number(start)} ");
+            if (task.TrimEndSeconds.HasValue || task.Preset.MaxDurationSeconds > 0)
             {
-                double start = task.TrimStartSeconds ?? 0;
-                if (start > 0)
-                {
-                    sb.Append($"-ss {start.ToString("0.###", CultureInfo.InvariantCulture)} ");
-                }
-
-                if (task.Preset.MaxDurationSeconds > 0)
-                {
-                    double rawEnd = task.TrimEndSeconds ?? (task.DurationSeconds > 0 ? task.DurationSeconds : start + 10000);
-                    double effectiveDuration = rawEnd - start;
-                    if (effectiveDuration > task.Preset.MaxDurationSeconds)
-                    {
-                        double cappedEnd = start + task.Preset.MaxDurationSeconds;
-                        sb.Append($"-to {cappedEnd.ToString("0.###", CultureInfo.InvariantCulture)} ");
-                    }
-                    else if (task.TrimEndSeconds.HasValue && task.TrimEndSeconds.Value > start)
-                    {
-                        sb.Append($"-to {task.TrimEndSeconds.Value.ToString("0.###", CultureInfo.InvariantCulture)} ");
-                    }
-                }
-                else if (task.TrimEndSeconds.HasValue && task.TrimEndSeconds.Value > (task.TrimStartSeconds ?? 0))
-                {
-                    sb.Append($"-to {task.TrimEndSeconds.Value.ToString("0.###", CultureInfo.InvariantCulture)} ");
-                }
-            }
-            else if (task.Preset.MaxDurationSeconds > 0)
-            {
-                sb.Append($"-t {task.Preset.MaxDurationSeconds.ToString("0.###", CultureInfo.InvariantCulture)} ");
+                double duration = task.TrimEndSeconds is double end ? end - start : task.Preset.MaxDurationSeconds;
+                if (duration <= 0) throw new InvalidDataException("Конец отрывка должен быть позже начала.");
+                if (task.Preset.MaxDurationSeconds > 0) duration = Math.Min(duration, task.Preset.MaxDurationSeconds);
+                input.Append($"-t {Number(duration)} ");
             }
         }
+        if (!task.IsLosslessCopy && task.HasAlphaTag && task.SourceVideoCodec is "vp8" or "vp9")
+            input.Append(task.SourceVideoCodec == "vp9" ? "-c:v libvpx-vp9 " : "-c:v libvpx ");
+        input.Append($"-i \"{task.SourceFilePath}\" ");
+        return input.ToString();
+    }
 
-        sb.Append($"-i \"{task.SourceFilePath}\" ");
+    private static (int width, int height) FrameSize(TranscodeTask task, TrimSegment? segment = null)
+    {
+        if (segment is { IsCropped: true, CropWidth: > 0, CropHeight: > 0 })
+            return (Even(segment.CropWidth), Even(segment.CropHeight));
+        if (segment == null && task.IsCropped && task.CropWidth > 0 && task.CropHeight > 0)
+            return (Even(task.CropWidth), Even(task.CropHeight));
+        return (task.DisplayWidth, task.DisplayHeight);
+    }
+
+    private static int Even(int n) => Math.Max(2, n & ~1);
+
+    private static string Crop(int width, int height, int left, int top) =>
+        $"crop={Even(width)}:{Even(height)}:{Math.Max(0, left & ~1)}:{Math.Max(0, top & ~1)}";
+
+    private static void AppendSegments(StringBuilder graph, TranscodeTask task, bool video, bool audio)
+    {
+        var segments = task.Segments!;
+        var (w, h) = FrameSize(task, segments[0]);
+        bool resize = video && segments.Any(s => FrameSize(task, s) != (w, h));
+        var inputs = new StringBuilder();
+        for (int i = 0; i < segments.Count; ++i)
+        {
+            var seg = segments[i];
+            if (seg.EndSeconds <= seg.StartSeconds) throw new InvalidDataException("Пустой фрагмент.");
+            string bounds = $"start={Number(seg.StartSeconds)}:end={Number(seg.EndSeconds)}";
+            if (video)
+            {
+                graph.Append($"[0:V:0]trim={bounds},setpts=PTS-STARTPTS");
+                if (seg.IsCropped && seg.CropWidth > 0 && seg.CropHeight > 0)
+                    graph.Append(',').Append(Crop(seg.CropWidth, seg.CropHeight, seg.CropX, seg.CropY));
+                if (resize)
+                {
+                    // Match the first shot without stretching other crops.
+                    if (task.WritesMask || task.Preset.Container == ContainerFormat.WebM) graph.Append(",format=yuva420p");
+                    graph.Append($",scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1");
+                }
+                graph.Append($"[v{i}];");
+                inputs.Append($"[v{i}]");
+            }
+            if (audio)
+            {
+                graph.Append($"[0:a:0]atrim={bounds},asetpts=PTS-STARTPTS[a{i}];");
+                inputs.Append($"[a{i}]");
+            }
+        }
+        graph.Append(inputs).Append($"concat=n={segments.Count}:v={(video ? 1 : 0)}:a={(audio ? 1 : 0)}");
+        if (video) graph.Append("[joined]");
+        if (audio)
+        {
+            if (task.Preset.NormalizeAudio && task.Preset.AudioMode == AudioMode.Encode)
+            {
+                graph.Append("[unmixed];[unmixed]").Append(task.Preset.NormalizationTarget == AudioNormalizationTarget.Web
+                    ? "loudnorm=I=-14:LRA=11:TP=-1.0" : "loudnorm=I=-23:LRA=18:TP=-1.0");
+            }
+            graph.Append("[sound]");
+        }
+    }
+
+    public string BuildFfmpegArguments(TranscodeTask task) =>
+        Input(task) + BuildOutput(task, OutputPaths.Temporary(task.TargetFilePath),
+            task.WritesMask ? OutputPaths.Temporary(task.MaskPath) : null, 0);
+
+    private string BuildOutput(TranscodeTask task, string target, string? mask, int attempt)
+    {
+        var sb = new StringBuilder();
+        var preset = task.Preset;
+        bool merge = task.IsMultiSegmentMerge;
+        bool video = !preset.IsAudioPreset;
+        bool audio = task.HasAudio && (preset.IsAudioPreset ||
+            (preset.IsVideoPreset && preset.Container != ContainerFormat.Gif && preset.AudioMode != AudioMode.None));
+        bool mp4 = Path.GetExtension(task.TargetFilePath).ToLowerInvariant() is ".mp4" or ".mov" or ".m4a";
 
         if (task.IsLosslessCopy)
         {
-            sb.Append("-c copy ");
-            string targetExt = Path.GetExtension(task.TargetFilePath).ToLower();
-            if (targetExt is ".mp4" or ".mov" || task.Preset.Container == ContainerFormat.Mp4)
-            {
-                sb.Append("-movflags +faststart ");
-            }
-            sb.Append($"\"{task.TargetFilePath}.part\"");
-            return sb.ToString();
+            if (merge || task.IsCropped) throw new InvalidOperationException("Склейка и кадрирование требуют перекодирования.");
+            return "-c copy " + (mp4 ? "-movflags +faststart " : "") + $"\"{target}\"";
         }
+        if (!video && !audio) throw new InvalidDataException("В файле нет звуковой дорожки.");
 
         void AppendVideoOptions(StringBuilder b)
         {
@@ -443,9 +129,16 @@ public class FFmpegWrapper
                 return;
             }
 
+            // concat uses a microsecond time base. Supply the intended frame rate for bitrate control.
+            if (merge && !preset.IsMXF && task.Fps > 0)
+            {
+                double rate = preset.MaxFps > 0 ? Math.Min(task.Fps, preset.MaxFps) : task.Fps;
+                b.Append($"-r {Number(rate)} ");
+            }
+
             if (task.Preset.VideoCodec == VideoCodec.XdcamHd422)
             {
-                b.Append("-c:v mpeg2video -pix_fmt yuv422p -r 25 -s 1920x1080 -b:v 50000k -maxrate 50000k -minrate 50000k -bufsize 17000k -flags +ildct+ilme -top 1 -dc 10 -intra_vlc 1 -qmax 3 -lmin \"1*QP2LAMBDA\" -vtag xd5c -color_primaries 1 -color_trc 1 -colorspace 1 ");
+                b.Append("-c:v mpeg2video -pix_fmt yuv422p -r 25 -b:v 50000k -maxrate 50000k -minrate 50000k -bufsize 17000k -flags +ildct+ilme -top 1 -dc 10 -intra_vlc 1 -qmax 3 -lmin \"1*QP2LAMBDA\" -vtag xd5c -color_primaries 1 -color_trc 1 -colorspace 1 ");
             }
             else if (task.Preset.VideoCodec == VideoCodec.H264_Nvenc)
                 b.Append("-c:v h264_nvenc -preset p4 -rc vbr ");
@@ -474,13 +167,17 @@ public class FFmpegWrapper
             else if (task.Preset.VideoCodec == VideoCodec.Vp8)
                 b.Append("-c:v libvpx -crf 10 -auto-alt-ref 0 ");
             else if (task.Preset.VideoCodec == VideoCodec.Vp9)
-                b.Append("-c:v libvpx-vp9 -crf 30 -auto-alt-ref 0 ");
+            {
+                b.Append($"-c:v libvpx-vp9 -crf {30 + attempt * 12} -auto-alt-ref 0 ");
+                if (preset.FastVp9 || attempt > 0)
+                    b.Append("-deadline good -cpu-used 4 -row-mt 1 -tile-columns 1 -threads 8 ");
+            }
             else if (task.Preset.VideoCodec == VideoCodec.Gif)
                 b.Append("-c:v gif ");
 
             if (task.Preset.VideoCodec != VideoCodec.Gif && task.Preset.VideoCodec != VideoCodec.XdcamHd422)
             {
-                int targetBitrate = task.Preset.TargetVideoBitrateKbps;
+                int targetBitrate = task.Preset.TargetVideoBitrateKbps >> attempt;
                 if (task.Preset.UseWebPreLogic)
                     targetBitrate = WebPreCalculator.CalculateVideoBitrateKbps(task, task.Preset);
 
@@ -564,7 +261,7 @@ public class FFmpegWrapper
                 else if (task.Preset.AudioChannels == AudioChannels.Mono)
                     b.Append("-ac 1 ");
 
-                if (task.Preset.NormalizeAudio)
+                if (task.Preset.NormalizeAudio && !merge)
                 {
                     if (task.Preset.NormalizationTarget == AudioNormalizationTarget.Web)
                         b.Append("-af \"loudnorm=I=-14:LRA=11:TP=-1.0\" ");
@@ -576,7 +273,7 @@ public class FFmpegWrapper
 
             if (task.Preset.Container == ContainerFormat.MXF || task.Preset.VideoCodec == VideoCodec.XdcamHd422)
             {
-                b.Append("-c:a pcm_s24le -ar 48000 ");
+                b.Append("-c:a pcm_s24le -ar 48000 -ac 2 ");
                 return;
             }
 
@@ -588,13 +285,18 @@ public class FFmpegWrapper
 
             if (task.Preset.AudioMode == AudioMode.Copy)
             {
-                b.Append("-c:a copy ");
+                bool web = preset.Container == ContainerFormat.WebM;
+                bool copy = !merge && (web ? task.SourceAudioCodec is "opus" or "vorbis" :
+                    task.SourceAudioCodec is "aac" or "mp3" or "alac" or "ac3" or "eac3");
+                b.Append(copy ? "-c:a copy " : web ? "-c:a libopus -b:a 128k " : "-c:a aac -b:a 192k ");
                 return;
             }
 
             if (task.Preset.AudioMode == AudioMode.Encode)
             {
-                if (task.Preset.AudioCodec == AudioCodec.Aac)
+                if (preset.Container == ContainerFormat.WebM)
+                    b.Append("-c:a libopus ");
+                else if (task.Preset.AudioCodec == AudioCodec.Aac)
                     b.Append("-c:a aac ");
                 else if (task.Preset.AudioCodec == AudioCodec.Mp3)
                     b.Append("-c:a libmp3lame ");
@@ -625,7 +327,7 @@ public class FFmpegWrapper
                 else if (task.Preset.AudioChannels == AudioChannels.Mono)
                     b.Append("-ac 1 ");
 
-                if (task.Preset.NormalizeAudio)
+                if (task.Preset.NormalizeAudio && !merge)
                 {
                     if (task.Preset.NormalizationTarget == AudioNormalizationTarget.Web)
                         b.Append("-af \"loudnorm=I=-14:LRA=11:TP=-1.0\" ");
@@ -654,121 +356,77 @@ public class FFmpegWrapper
             else if (task.Preset.Container == ContainerFormat.Flac)
                 b.Append("-f flac ");
             else if (task.Preset.Container == ContainerFormat.Aac)
-                b.Append("-f adts ");
+                b.Append("-f ipod ");
             else
                 b.Append("-f mp4 ");
         }
 
-        if (task.Preset.IsAudioPreset)
+        var graph = new StringBuilder();
+        if (merge) AppendSegments(graph, task, video, audio);
+        if (video)
         {
-            sb.Append("-vn ");
+            var (width, height) = FrameSize(task, merge ? task.Segments![0] : null);
+            var aspect = width == height ? AspectRatioCategory.Square :
+                width > height ? AspectRatioCategory.Landscape : AspectRatioCategory.Portrait;
+            var geometry = BuildGeometryFilters(task, aspect, width, height);
+            var main = new List<string>(geometry);
+            main.AddRange(BuildOverlayFilters(task, aspect));
+            string pixelFormat = preset.IsMXF ? "format=yuv422p" :
+                preset.Container == ContainerFormat.WebM ? "format=yuva420p|yuv420p" : "format=yuv420p";
+
+            if (merge) graph.Append(';');
+            string source = merge ? "[joined]" : "[0:V:0]";
+            if (mask != null)
+            {
+                graph.Append(source).Append("split=2[base][alpha];[alpha]format=yuva420p,alphaextract,");
+                foreach (var filter in geometry) graph.Append(filter).Append(',');
+                graph.Append(pixelFormat).Append("[mask];");
+                source = "[base]";
+            }
+            if (preset.Container == ContainerFormat.Gif)
+            {
+                main.Add($"fps={preset.GifFps}");
+                graph.Append(source).AppendJoin(',', main).Append(",split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse[outv]");
+            }
+            else
+            {
+                if (!preset.IsImagePreset) main.Add(pixelFormat);
+                if (merge || mask != null)
+                {
+                    if (main.Count == 0) main.Add("null");
+                    graph.Append(source).AppendJoin(',', main).Append("[outv]");
+                }
+                else if (main.Count != 0) sb.Append("-vf \"").AppendJoin(',', main).Append("\" ");
+            }
+        }
+        if (graph.Length > 0) sb.Append($"-filter_complex \"{graph}\" ");
+        if (video)
+        {
+            sb.Append(graph.Length > 0 ? "-map \"[outv]\" " : "-map 0:V:0 ");
+            if (preset.IsImagePreset) sb.Append("-frames:v 1 -update 1 ");
+            AppendVideoOptions(sb);
+        }
+        else sb.Append("-vn ");
+        if (audio)
+        {
+            sb.Append(merge ? "-map \"[sound]\" " : "-map 0:a:0 ");
             AppendAudioOptions(sb);
-            AppendContainerOption(sb);
-            sb.Append($"\"{task.TargetFilePath}.part\"");
-            return sb.ToString();
         }
-
-        string filterGraph = BuildFilterGraph(task);
-
-        if (task.Preset.Container == ContainerFormat.Gif)
+        else sb.Append("-an ");
+        void FinishOutput(string path)
         {
-            string complexFilter = string.IsNullOrEmpty(filterGraph)
-                ? $"[0:v]fps={task.Preset.GifFps},split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
-                : $"[0:v]{filterGraph},fps={task.Preset.GifFps},split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse";
-            
-            sb.Append($"-filter_complex \"{complexFilter}\" ");
-            sb.Append("-an "); // GIF has no audio
-            AppendVideoOptions(sb);
+            if (merge && preset.MaxDurationSeconds > 0) sb.Append($"-t {Number(preset.MaxDurationSeconds)} ");
             AppendContainerOption(sb);
-            sb.Append($"\"{task.TargetFilePath}.part\"");
+            if (merge && mp4) sb.Append("-movflags +faststart ");
+            sb.Append($"\"{path}\"");
         }
-        else if (task.Preset.IsImagePreset)
+        FinishOutput(target);
+        if (mask != null)
         {
-            sb.Append("-frames:v 1 ");
+            sb.Append(" -map \"[mask]\" -an ");
             AppendVideoOptions(sb);
-
-            if (!string.IsNullOrEmpty(filterGraph))
-                sb.Append($"-vf \"{filterGraph}\" ");
-
-            sb.Append("-an ");
-            AppendContainerOption(sb);
-            sb.Append($"\"{task.TargetFilePath}.part\"");
+            FinishOutput(mask);
         }
-        else if (task.Preset.ExtractAlphaMask)
-        {
-            // Logical width/height after rotation
-            bool isPortraitRotated = task.Rotation == 90 || task.Rotation == -90 || task.Rotation == 270;
-            int logicalWidth = isPortraitRotated ? task.VideoHeight : task.VideoWidth;
-            int logicalHeight = isPortraitRotated ? task.VideoWidth : task.VideoHeight;
-
-            AspectRatioCategory aspectRatio = AspectRatioCategory.Landscape;
-            if (logicalHeight > logicalWidth) aspectRatio = AspectRatioCategory.Portrait;
-            else if (logicalHeight == logicalWidth) aspectRatio = AspectRatioCategory.Square;
-
-            var geoFilters = BuildGeometryFilters(task, aspectRatio, logicalWidth, logicalHeight);
-            var overlayFilters = BuildOverlayFilters(task, aspectRatio);
-
-            string outPixFmt = (task.Preset.Container == ContainerFormat.MXF || task.Preset.VideoCodec == VideoCodec.XdcamHd422) 
-                ? "format=yuv422p" 
-                : "format=yuv420p";
-
-            var mainFilters = new System.Collections.Generic.List<string>(geoFilters);
-            mainFilters.AddRange(overlayFilters);
-            mainFilters.Add(outPixFmt);
-
-            var maskFilters = new System.Collections.Generic.List<string>();
-            maskFilters.Add("format=yuva420p");
-            maskFilters.Add("alphaextract");
-            maskFilters.AddRange(geoFilters);
-            maskFilters.Add(outPixFmt);
-
-            string mainChain = string.Join(",", mainFilters);
-            string maskChain = string.Join(",", maskFilters);
-
-            string complexFilter = $"[0:v]split=2[in_main][in_alpha];[in_main]{mainChain}[out1];[in_alpha]{maskChain}[out2]";
-            
-            sb.Append($"-filter_complex \"{complexFilter}\" ");
-            
-            // 1st Output: Main Video
-            sb.Append("-map \"[out1]\" ");
-            if (task.HasAudio && task.Preset.AudioMode != AudioMode.None)
-            {
-                sb.Append("-map 0:a? ");
-                AppendAudioOptions(sb);
-            }
-            else
-            {
-                sb.Append("-an ");
-            }
-            AppendVideoOptions(sb);
-            AppendContainerOption(sb);
-            sb.Append($"\"{task.TargetFilePath}.part\" ");
-            
-            // 2nd Output: Alpha Mask
-            sb.Append("-map \"[out2]\" -an ");
-            AppendVideoOptions(sb);
-            AppendContainerOption(sb);
-            
-            string ext = System.IO.Path.GetExtension(task.TargetFilePath);
-            string maskTargetPart = task.TargetFilePath.Substring(0, task.TargetFilePath.Length - ext.Length) + "_mask" + ext + ".part";
-            sb.Append($"\"{maskTargetPart}\"");
-        }
-        else
-        {
-            AppendVideoOptions(sb);
-
-            if (!string.IsNullOrEmpty(filterGraph))
-                sb.Append($"-vf \"{filterGraph}\" ");
-
-            if (!task.HasAudio || task.Preset.AudioMode == AudioMode.None)
-                sb.Append("-an ");
-            else
-                AppendAudioOptions(sb);
-
-            AppendContainerOption(sb);
-            sb.Append($"\"{task.TargetFilePath}.part\"");
-        }
-
         return sb.ToString();
     }
 
@@ -776,18 +434,15 @@ public class FFmpegWrapper
     {
         var filters = new System.Collections.Generic.List<string>();
 
-        // 0. Crop filter (Applied first before scaling)
-        if (task.IsCropped && task.CropWidth > 0 && task.CropHeight > 0)
-        {
-            int w = Math.Max(2, task.CropWidth & ~1); // ensure even dimensions for YUV420p
-            int h = Math.Max(2, task.CropHeight & ~1);
-            int x = Math.Max(0, task.CropX & ~1);
-            int y = Math.Max(0, task.CropY & ~1);
-            filters.Add($"crop={w}:{h}:{x}:{y}");
-        }
+        if (!task.IsMultiSegmentMerge && task.IsCropped && task.CropWidth > 0 && task.CropHeight > 0)
+            filters.Add(Crop(task.CropWidth, task.CropHeight, task.CropX, task.CropY));
 
-        // 1. Scale
-        if (logicalWidth > 0 && logicalHeight > 0 && !task.Preset.KeepOriginalResolution)
+        if (task.Preset.IsMXF)
+        {
+            if (logicalWidth != 1920 || logicalHeight != 1080)
+                filters.Add("scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1");
+        }
+        else if (logicalWidth > 0 && logicalHeight > 0 && !task.Preset.KeepOriginalResolution)
         {
             if (task.Preset.IsImagePreset)
             {
@@ -813,38 +468,11 @@ public class FFmpegWrapper
                     filters.Add($"scale=iw*{task.Preset.ImageResizeValue}/100:-2");
                 }
             }
-            else
+            else if (task.Preset.MaxLongSideSize > 0 &&
+                     (task.Preset.ForceExactLongSide || Math.Max(logicalWidth, logicalHeight) > task.Preset.MaxLongSideSize))
             {
-                if (task.Preset.ForceExactLongSide && task.Preset.MaxLongSideSize > 0)
-                {
-                    if (aspectRatio == AspectRatioCategory.Landscape)
-                    {
-                        filters.Add($"scale={task.Preset.MaxLongSideSize}:-2");
-                    }
-                    else if (aspectRatio == AspectRatioCategory.Portrait)
-                    {
-                        filters.Add($"scale=-2:{task.Preset.MaxLongSideSize}");
-                    }
-                    else if (aspectRatio == AspectRatioCategory.Square)
-                    {
-                        filters.Add($"scale={task.Preset.MaxLongSideSize}:{task.Preset.MaxLongSideSize}");
-                    }
-                }
-                else
-                {
-                    if (aspectRatio == AspectRatioCategory.Landscape && logicalWidth > task.Preset.MaxLongSideSize)
-                    {
-                        filters.Add($"scale='min({task.Preset.MaxLongSideSize},iw)':-2");
-                    }
-                    else if (aspectRatio == AspectRatioCategory.Portrait && logicalHeight > task.Preset.MaxLongSideSize)
-                    {
-                        filters.Add($"scale=-2:'min({task.Preset.MaxLongSideSize},ih)'");
-                    }
-                    else if (aspectRatio == AspectRatioCategory.Square && logicalWidth > task.Preset.MaxLongSideSize)
-                    {
-                        filters.Add($"scale='min({task.Preset.MaxLongSideSize},iw)':-2");
-                    }
-                }
+                int side = Even(task.Preset.MaxLongSideSize);
+                filters.Add(logicalHeight > logicalWidth ? $"scale=-2:{side}" : $"scale={side}:-2");
             }
         }
 
@@ -911,137 +539,4 @@ public class FFmpegWrapper
         return filters;
     }
 
-    private string BuildFilterGraph(TranscodeTask task)
-    {
-        // Logical width/height after rotation
-        bool isPortraitRotated = task.Rotation == 90 || task.Rotation == -90 || task.Rotation == 270;
-        int logicalWidth = isPortraitRotated ? task.VideoHeight : task.VideoWidth;
-        int logicalHeight = isPortraitRotated ? task.VideoWidth : task.VideoHeight;
-
-        AspectRatioCategory aspectRatio = AspectRatioCategory.Landscape;
-        if (logicalHeight > logicalWidth) aspectRatio = AspectRatioCategory.Portrait;
-        else if (logicalHeight == logicalWidth) aspectRatio = AspectRatioCategory.Square;
-
-        var filters = BuildGeometryFilters(task, aspectRatio, logicalWidth, logicalHeight);
-        filters.AddRange(BuildOverlayFilters(task, aspectRatio));
-
-        // 4. Format (Pixel Format)
-        if (!task.Preset.ExtractAlphaMask)
-        {
-            if (task.Preset.IsImagePreset)
-            {
-                // no format forcing for images to allow natural formats (RGB, RGBA)
-            }
-            else if (task.Preset.Container == ContainerFormat.WebM)
-            {
-                // Preserve alpha if present for WebM (VP8/VP9)
-                filters.Add("format=yuva420p|yuv420p");
-            }
-            else if (task.Preset.Container == ContainerFormat.MXF || task.Preset.VideoCodec == VideoCodec.XdcamHd422)
-            {
-                filters.Add("format=yuv422p");
-            }
-            else
-            {
-                // Force standard yuv420p for MP4 (H264/H265) to maximize compatibility and prevent crashes with unsupported formats like yuva444p10le
-                filters.Add("format=yuv420p");
-            }
-        }
-
-        return string.Join(",", filters);
-    }
-
-    public async Task RunEncodeAsync(TranscodeTask task, CancellationToken cancellationToken)
-    {
-        if (task.Status == TranscodeTaskStatus.Cancelled || cancellationToken.IsCancellationRequested)
-            return;
-
-        task.Status = TranscodeTaskStatus.Encoding;
-        
-        string args = BuildFfmpegArguments(task);
-
-        using var process = new Process();
-        process.StartInfo.FileName = _ffmpegPath;
-        process.StartInfo.Arguments = args;
-        process.StartInfo.UseShellExecute = false;
-        process.StartInfo.RedirectStandardError = true; // FFmpeg outputs progress to stderr even with -progress pipe:2 usually if not redirected specifically, but -progress pipe:2 writes to stderr.
-        process.StartInfo.CreateNoWindow = true;
-
-        var errorLog = new System.Collections.Generic.Queue<string>(5);
-        process.ErrorDataReceived += (sender, e) =>
-        {
-            if (!string.IsNullOrEmpty(e.Data))
-            {
-                // Parse out_time_ms from ffmpeg progress
-                if (e.Data.StartsWith("out_time_ms="))
-                {
-                    if (long.TryParse(e.Data.Substring(12), out long microseconds))
-                    {
-                        double seconds = microseconds / 1000000.0;
-                        double targetDuration = task.EffectiveDurationSeconds > 0 ? task.EffectiveDurationSeconds : task.DurationSeconds;
-                        if (targetDuration > 0)
-                        {
-                            task.Progress = Math.Min(1.0, seconds / targetDuration);
-                        }
-                    }
-                }
-                else if (!e.Data.StartsWith("frame=") && !e.Data.StartsWith("bitrate=") && !e.Data.StartsWith("total_size=") && !e.Data.StartsWith("out_time=") && !e.Data.StartsWith("dup_frames=") && !e.Data.StartsWith("drop_frames=") && !e.Data.StartsWith("speed=") && !e.Data.StartsWith("progress="))
-                {
-                    // Keep the last 5 relevant error lines
-                    if (errorLog.Count >= 5) errorLog.Dequeue();
-                    errorLog.Enqueue(e.Data);
-                }
-            }
-        };
-
-        try
-        {
-            process.Start();
-            process.BeginErrorReadLine();
-            
-            // Await with cancellation
-            await process.WaitForExitAsync(cancellationToken);
-
-            if (process.ExitCode == 0)
-            {
-                // Rename part file to final
-                if (File.Exists(task.TargetFilePath + ".part"))
-                {
-                    File.Move(task.TargetFilePath + ".part", task.TargetFilePath, true);
-                }
-
-                if (task.Preset.ExtractAlphaMask)
-                {
-                    string ext = Path.GetExtension(task.TargetFilePath);
-                    string maskTarget = task.TargetFilePath.Substring(0, task.TargetFilePath.Length - ext.Length) + "_mask" + ext;
-                    if (File.Exists(maskTarget + ".part"))
-                    {
-                        File.Move(maskTarget + ".part", maskTarget, true);
-                    }
-                }
-                
-                task.Status = TranscodeTaskStatus.Completed;
-                task.Progress = 1.0;
-            }
-            else
-            {
-                task.Status = TranscodeTaskStatus.Failed;
-                string lastError = errorLog.Count > 0 ? string.Join(" | ", errorLog) : $"code {process.ExitCode}";
-                task.ErrorMessage = $"FFmpeg exited with {lastError}";
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            if (!process.HasExited)
-            {
-                process.Kill();
-            }
-            task.Status = TranscodeTaskStatus.Cancelled;
-        }
-        catch (Exception ex)
-        {
-            task.Status = TranscodeTaskStatus.Failed;
-            task.ErrorMessage = ex.Message;
-        }
-    }
 }

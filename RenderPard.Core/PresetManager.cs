@@ -81,6 +81,7 @@ public class PresetManager
             }
             else
             {
+                if (def.Name == "TGstick") existing.MaxOutputKiB = 256;
                 // If existing built-in preset has legacy "Default" or empty icon, update it to clean default icon
                 if (string.IsNullOrEmpty(existing.CustomIcon) || existing.CustomIcon == "Default")
                 {
@@ -187,6 +188,7 @@ public class PresetManager
                 MaxDurationSeconds = 3.0,
                 MaxFps = 30,
                 TargetVideoBitrateKbps = 450,
+                MaxOutputKiB = 256,
                 AudioMode = AudioMode.None
             },
             new Preset

@@ -6,7 +6,7 @@
         xmlns:local="clr-namespace:RenderPard.UI"
         xmlns:viewModels="clr-namespace:RenderPard.UI.ViewModels"
         mc:Ignorable="d"
-        Title="{DynamicResource GlobalSettingsTitle}" Height="340" Width="430"
+        Title="{DynamicResource GlobalSettingsTitle}" Height="385" Width="470"
         WindowStartupLocation="CenterOwner"
         ResizeMode="NoResize"
         Style="{StaticResource AnipardWindowStyle}">
@@ -40,6 +40,7 @@
             <StackPanel>
                 <CheckBox Content="{DynamicResource OpenFolderOnCompletion}" IsChecked="{Binding OpenFolderOnCompletion}" Foreground="{StaticResource AppTextBrush}" Margin="0,0,0,14"/>
                 <CheckBox Content="{DynamicResource MinimizeToTrayOnClose}" IsChecked="{Binding MinimizeToTrayOnClose}" Foreground="{StaticResource AppTextBrush}" Margin="0,0,0,14"/>
+                <CheckBox Content="{DynamicResource ParallelExports}" IsChecked="{Binding ParallelExports}" Foreground="{StaticResource AppTextBrush}" Margin="0,0,0,14"/>
                 <CheckBox Content="{DynamicResource Win11ClassicMenuLabel}" ToolTip="{DynamicResource Win11ClassicMenuTooltip}" IsChecked="{Binding IsWin11ClassicMenu}" Foreground="{StaticResource AppTextBrush}" Margin="0,0,0,20"/>
                 
                 <!-- Language Selector -->

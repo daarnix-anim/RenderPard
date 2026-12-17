@@ -127,8 +127,8 @@ public partial class App : Application
 
     private void ProcessArgs(string[] args, bool isSecondInstance)
     {
-        string presetName = null;
-        string file = null;
+        string? presetName = null;
+        string? file = null;
         bool openApp = false;
 
         for (int i = 0; i < args.Length; i++)

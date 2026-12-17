@@ -13,7 +13,8 @@ public class FfmpegDownloader
 
     public async Task DownloadAndExtractAsync(string targetDirectory, IProgress<double> progress, CancellationToken cancellationToken)
     {
-        string tempZipPath = Path.Combine(targetDirectory, "ffmpeg.zip");
+        Directory.CreateDirectory(targetDirectory);
+        string tempZipPath = Path.Combine(targetDirectory, $"ffmpeg-{Guid.NewGuid():N}.zip");
         
         try
         {
@@ -22,7 +23,7 @@ public class FfmpegDownloader
             response.EnsureSuccessStatusCode();
 
             var totalBytes = response.Content.Headers.ContentLength ?? -1L;
-            var canReportProgress = totalBytes != -1 && progress != null;
+            var canReportProgress = totalBytes > 0;
 
             using (var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken))
             using (var fileStream = new FileStream(tempZipPath, FileMode.Create, FileAccess.Write, FileShare.None, 8192, true))
@@ -53,18 +54,23 @@ public class FfmpegDownloader
             }
 
             // Extract specific files
-            if (progress != null) progress.Report(1.0); // Extraction started
+            progress.Report(1.0); // Extraction started
             
             using var archive = ZipFile.OpenRead(tempZipPath);
-            foreach (var entry in archive.Entries)
+            foreach (string name in new[] { "ffmpeg.exe", "ffprobe.exe" })
             {
-                if (entry.FullName.EndsWith("ffmpeg.exe", StringComparison.OrdinalIgnoreCase) || 
-                    entry.FullName.EndsWith("ffprobe.exe", StringComparison.OrdinalIgnoreCase))
+                var entry = archive.Entries.FirstOrDefault(e => e.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (entry == null || entry.Length == 0) throw new InvalidDataException($"В архиве отсутствует {name}.");
+                string destination = Path.Combine(targetDirectory, name);
+                string part = destination + ".part";
+                try
                 {
-                    string destinationPath = Path.Combine(targetDirectory, entry.Name);
-                    // Overwrite if exists
-                    entry.ExtractToFile(destinationPath, true);
+                    await using (var source = entry.Open())
+                    await using (var file = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+                        await source.CopyToAsync(file, cancellationToken);
+                    File.Move(part, destination, true);
                 }
+                finally { Core.OutputPaths.TryDelete(part); }
             }
         }
         finally
@@ -76,46 +82,4 @@ public class FfmpegDownloader
         }
     }
 
-    public static bool CheckFfmpegExists(string directory)
-    {
-        if (File.Exists(Path.Combine(directory, "ffmpeg.exe")) && 
-            File.Exists(Path.Combine(directory, "ffprobe.exe")))
-        {
-            return true;
-        }
-
-        return IsFfmpegInPath();
-    }
-
-    private static bool IsFfmpegInPath()
-    {
-        var pathVariable = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrWhiteSpace(pathVariable)) return false;
-
-        var paths = pathVariable.Split(Path.PathSeparator);
-        bool hasFfmpeg = false;
-        bool hasFfprobe = false;
-
-        foreach (var path in paths)
-        {
-            try
-            {
-                if (string.IsNullOrWhiteSpace(path)) continue;
-                var cleanPath = path.Trim('"');
-                
-                if (!hasFfmpeg && File.Exists(Path.Combine(cleanPath, "ffmpeg.exe")))
-                    hasFfmpeg = true;
-                
-                if (!hasFfprobe && File.Exists(Path.Combine(cleanPath, "ffprobe.exe")))
-                    hasFfprobe = true;
-
-                if (hasFfmpeg && hasFfprobe) return true;
-            }
-            catch
-            {
-                // Ignore paths that cause access exceptions
-            }
-        }
-        return false;
-    }
 }
