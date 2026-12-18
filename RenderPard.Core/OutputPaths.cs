@@ -28,11 +28,16 @@ public sealed class OutputPaths
     public void Reserve(TranscodeTask job)
     {
         Release(job);
-        string source = Path.GetFullPath(job.SourceFilePath);
+        var sources = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFullPath(job.SourceFilePath) };
+        if (job.Edit != null)
+        {
+            foreach (var clip in job.Edit.Clips) sources.Add(Path.GetFullPath(clip.Source.Path));
+            foreach (var source in job.Edit.Library) sources.Add(Path.GetFullPath(source.Path));
+        }
         bool Taken(string path, bool replace = false)
         {
             string full = Path.GetFullPath(path);
-            return source.Equals(full, StringComparison.OrdinalIgnoreCase) || _used.ContainsKey(full) ||
+            return sources.Contains(full) || _used.ContainsKey(full) ||
                 Directory.Exists(full) || (!replace && File.Exists(full));
         }
         var original = job.TargetFilePath;
@@ -44,7 +49,7 @@ public sealed class OutputPaths
             job.AllowOverwrite = false;
             job.TargetFilePath = Path.Combine(directory, $"{stem}_{n:D2}{extension}");
         }
-        var paths = new List<string> { source, Path.GetFullPath(job.TargetFilePath) };
+        var paths = new List<string>(sources) { Path.GetFullPath(job.TargetFilePath) };
         if (job.WritesMask) paths.Add(Path.GetFullPath(job.MaskPath));
         foreach (string path in paths) _used[path] = _used.GetValueOrDefault(path) + 1;
         _reservations.Add(job, paths);

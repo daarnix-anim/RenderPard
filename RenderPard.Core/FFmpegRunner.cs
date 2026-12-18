@@ -9,7 +9,7 @@ public partial class FFmpegWrapper
     public static bool CanShareInput(TranscodeTask first, TranscodeTask second)
     {
         static bool Simple(TranscodeTask job) =>
-            job.Preset.Container == ContainerFormat.Mp4 && !job.IsLosslessCopy && !job.WritesMask &&
+            job.Edit == null && job.Preset.Container == ContainerFormat.Mp4 && !job.IsLosslessCopy && !job.WritesMask &&
             !job.IsMultiSegmentMerge && !job.IsTempSource && !job.Preset.MatchSourceProperties &&
             job.Preset.MaxOutputKiB == 0;
         return Simple(first) && Simple(second) && OutputPaths.Same(first.SourceFilePath, second.SourceFilePath) &&
@@ -60,7 +60,9 @@ public partial class FFmpegWrapper
 
         public void Validate()
         {
-            if (OutputPaths.Same(Job.SourceFilePath, Job.TargetFilePath) ||
+            if (Job.Edit?.Clips.Any(c => OutputPaths.Same(c.Source.Path, Job.TargetFilePath)) == true ||
+                Job.Edit?.Library.Any(s => OutputPaths.Same(s.Path, Job.TargetFilePath)) == true ||
+                OutputPaths.Same(Job.SourceFilePath, Job.TargetFilePath) ||
                 (Mask != null && OutputPaths.Same(Job.SourceFilePath, Job.MaskPath)))
                 throw new IOException("Нельзя перезаписать исходный файл.");
             if (!Job.AllowOverwrite && File.Exists(Job.TargetFilePath))
@@ -126,9 +128,15 @@ public partial class FFmpegWrapper
                 try
                 {
                     foreach (var file in files) file.Validate();
-                    string args = Input(jobs[0]) + string.Join(" ", files.Select(file =>
-                        BuildOutput(file.Job, file.Main, file.Mask, attempt)));
-                    string? error = await ExecuteAsync(args, jobs, ct);
+                    string? error;
+                    if (jobs[0].Edit is { } sequence)
+                        error = await RenderSequenceAsync(sequence, files[0].Main, jobs[0], ct);
+                    else
+                    {
+                        string args = Input(jobs[0]) + string.Join(" ", files.Select(file =>
+                            BuildOutput(file.Job, file.Main, file.Mask, attempt)));
+                        error = await ExecuteAsync(args, jobs, ct);
+                    }
                     if (error != null) throw new InvalidDataException(error);
                     bool retry = false;
                     foreach (var file in files)

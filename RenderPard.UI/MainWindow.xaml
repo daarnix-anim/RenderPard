@@ -10,6 +10,9 @@
         Style="{StaticResource AnipardWindowStyle}"
         StateChanged="Window_StateChanged" Closing="Window_Closing"
         Topmost="{Binding AlwaysOnTop}" AllowDrop="True" Drop="Window_Drop" DragEnter="Window_DragEnter">
+    <Window.InputBindings>
+        <KeyBinding Key="E" Modifiers="Control" Command="{Binding OpenMontageCommand}"/>
+    </Window.InputBindings>
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
     </Window.Resources>
@@ -121,6 +124,8 @@
                         </ToggleButton.Style>
                     </ToggleButton>
 
+                    <Button Command="{Binding OpenMontageCommand}" Margin="0,0,8,0" Height="22" Padding="9,0"
+                            Style="{StaticResource PrimaryButton}" Content="{DynamicResource MontageOpenEditor}" ToolTip="Ctrl+E"/>
                     <Button Command="{Binding OpenQuickTrimCommand}" Margin="0,0,8,0" Height="22" Padding="8,0" Background="Transparent" Foreground="{StaticResource AppTextBrush}" BorderThickness="1" BorderBrush="{StaticResource AppBorderBrush}" Cursor="Hand" ToolTip="{DynamicResource TrimQuickButton}">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="✂" FontSize="11" Margin="0,0,4,0" VerticalAlignment="Center" Foreground="{StaticResource AppLinkBrush}"/>
@@ -338,4 +343,3 @@
         </Grid>
     </Grid>
 </Window>
-

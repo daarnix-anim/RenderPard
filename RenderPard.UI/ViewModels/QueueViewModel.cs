@@ -592,6 +592,24 @@ public partial class QueueViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void OpenMontage() => OpenMontageFiles([]);
+
+    public void OpenMontageFiles(string[] files, EditSequence? project = null)
+    {
+        if (IsFfmpegMissing || IsDownloading)
+        {
+            System.Windows.MessageBox.Show("FFmpeg и FFprobe необходимы для открытия монтажа.");
+            return;
+        }
+        var editor = new Editor.MontageWindow(job =>
+        {
+            AddTask(job);
+            IsQueueActive = true;
+        }, project, files) { Owner = App.Current.MainWindow };
+        editor.ShowDialog();
+    }
+
+    [RelayCommand]
     public void OpenQuickTrim()
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
@@ -632,6 +650,11 @@ public partial class QueueViewModel : ObservableObject
         if (task == null || task.IsTempSource || string.IsNullOrEmpty(task.SourceFilePath) ||
             task.Status is TranscodeTaskStatus.Encoding or TranscodeTaskStatus.Probing) return;
 
+        if (task.Edit != null)
+        {
+            OpenMontageFiles([], task.Edit);
+            return;
+        }
         var trimWindow = new TrimWindow(task.SourceFilePath, task.Preset)
         {
             Owner = System.Windows.Application.Current.MainWindow

@@ -22,6 +22,7 @@ public partial class TranscodeTask : ObservableObject
 
     public string OriginalFileName { get; set; } = string.Empty;
     
+    public EditSequence? Edit { get; init; }
     public bool AllowOverwrite { get; set; }
     public bool WritesMask => !IsLosslessCopy && Preset.ExtractAlphaMask && Preset.IsVideoPreset && Preset.Container != ContainerFormat.Gif;
     public string MaskPath => OutputPaths.Mask(TargetFilePath);
@@ -81,6 +82,7 @@ public partial class TranscodeTask : ObservableObject
     {
         get
         {
+            if (Edit != null) return Edit.Duration;
             double dur;
             if (IsMultiSegmentMerge && Segments != null)
             {

@@ -142,6 +142,14 @@ public partial class FFmpegWrapper
     {
         try
         {
+            if (task.Edit is { } sequence)
+            {
+                sequence.Validate();
+                foreach (var clip in sequence.Clips)
+                    if (!File.Exists(clip.Source.Path)) throw new FileNotFoundException($"Не найден файл {clip.Source.Name}");
+                task.DurationSeconds = sequence.Duration;
+                return;
+            }
             task.Preset = task.Preset.Snapshot();
             task.VideoWidth = task.VideoHeight = task.Rotation = task.AudioBitrateKbps = task.SourceVideoBitrateKbps = 0;
             task.Fps = task.DurationSeconds = 0;

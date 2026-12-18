@@ -8,7 +8,7 @@ using RenderPard.UI;
 using RenderPard.UI.ViewModels;
 
 // Run on Windows with .NET 10 Desktop, FFmpeg and ffprobe. No installed settings are changed.
-internal static class Program
+internal static partial class Program
 {
     private static readonly FFmpegWrapper Engine = new();
     private static readonly string Root = Directory.CreateTempSubdirectory("RenderPard-tests-").FullName;
@@ -180,6 +180,7 @@ internal static class Program
         Check(cancel.Status == TranscodeTaskStatus.Cancelled && !File.Exists(cancel.TargetFilePath) &&
             !Directory.EnumerateFiles(Root, "*.part.*").Any(), "cancel cleans temporary files");
 
+        await TestSequence();
         await TestQueue();
         TestPdf();
     }

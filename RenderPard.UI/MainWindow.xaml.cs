@@ -241,6 +241,10 @@ public partial class MainWindow : Window
             };
             contextMenu.Items.Add(headerItem);
 
+            var montageItem = new System.Windows.Controls.MenuItem { Header = FindResource("MontageOpenInEditor"), FontWeight = FontWeights.SemiBold };
+            montageItem.Click += (_, _) => _viewModel.OpenMontageFiles(files);
+            contextMenu.Items.Add(montageItem);
+
             if (files.Length == 1)
             {
                 var trimItem = new System.Windows.Controls.MenuItem 
