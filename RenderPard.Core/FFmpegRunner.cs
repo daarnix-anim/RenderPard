@@ -130,7 +130,7 @@ public partial class FFmpegWrapper
                     foreach (var file in files) file.Validate();
                     string? error;
                     if (jobs[0].Edit is { } sequence)
-                        error = await RenderSequenceAsync(sequence, files[0].Main, jobs[0], ct);
+                        error = await RenderSequenceAsync(sequence, files[0].Main, jobs[0], attempt, ct);
                     else
                     {
                         string args = Input(jobs[0]) + string.Join(" ", files.Select(file =>

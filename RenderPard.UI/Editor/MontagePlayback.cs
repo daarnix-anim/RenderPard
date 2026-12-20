@@ -12,7 +12,7 @@ public partial class MontageWindow
     {
         if (_closed) return;
         _seekPending = false;
-        Monitor.Sync(_trimTime ?? Math.Min(_time, Math.Max(0, _project.Duration - .001)), _clock.IsRunning, seek);
+        Monitor.Sync(_trimTime ?? (_time == _project.Duration ? Math.Max(0,_time - .001) : _time), _clock.IsRunning, seek);
     }
 
     private void Tick(object? sender, EventArgs e)
@@ -91,14 +91,17 @@ public partial class MontageWindow
     private void BackFrame(object sender, RoutedEventArgs e) => Jump(_time - 1 / _project.Fps);
     private void NextFrame(object sender, RoutedEventArgs e) => Jump(_time + 1 / _project.Fps);
 
+    private double _fitRange;
     private void RefreshScale()
     {
         double width = Timeline.ActualWidth;
         if (width <= 0) return;
-        double range = _project.Duration > 0 ? _project.Duration : Math.Max(10, _project.Extent);
+        // Editing must not move the time ruler under a stationary playhead.
+        if (_fitRange == 0 && _project.Duration > 0) _fitRange = _project.Duration;
+        double range = _fitRange > 0 ? _fitRange : Math.Max(10, _project.Extent);
         Timeline.Scale = Math.Min(4000, width * .98 / range * Math.Pow(2, Magnification.Value));
         Scroll.ViewportSize = width / Timeline.Scale;
-        Scroll.Maximum = Math.Max(0, _project.Extent + .01 - Scroll.ViewportSize);
+        Scroll.Maximum = Math.Max(0, Math.Max(_fitRange, Math.Max(_time, _project.Extent)) + .01 - Scroll.ViewportSize);
         Scroll.SmallChange = .05 * Scroll.ViewportSize;
         Scroll.LargeChange = .8 * Scroll.ViewportSize;
         Timeline.Offset = Scroll.Value;
@@ -134,8 +137,10 @@ public partial class MontageWindow
     private void ZoomOut(object sender, RoutedEventArgs e) => ZoomAt(-1, Timeline.X(_time));
     private void Fit(object sender, RoutedEventArgs e)
     {
+        _fitRange = 0;
         Magnification.Value = 0;
         Scroll.Value = 0;
+        RefreshScale();
     }
 
     private void KeyPressed(object sender, KeyEventArgs e)
@@ -145,9 +150,19 @@ public partial class MontageWindow
             if (e.Key == Key.Escape) HideExport(sender, e);
             return;
         }
-        if (Keyboard.FocusedElement is TextBox)
+        if (SourceView.IsVisible)
         {
-            if (e.Key == Key.Enter) { ApplyTrim(sender, e); e.Handled = true; }
+            if (e.Key == Key.Escape) HideSource(sender,e);
+            else if (e.Key == _keys[6]) PlaySource(sender,e);
+            else if (e.Key == _keys[3]) SourceIn(sender,e);
+            else if (e.Key == _keys[4]) SourceOut(sender,e);
+            else if (e.Key == Key.Left || e.Key == Key.Right) SourceSlider.Value += (e.Key == Key.Left ? -1 : 1) / Math.Max(1,_source?.Fps ?? 30);
+            e.Handled = true;
+            return;
+        }
+        if (Keyboard.FocusedElement is TextBox box)
+        {
+            if (e.Key == Key.Enter) { if (Effects.IsAncestorOf(box)) { _applyFields?.Invoke(); Timeline.Focus(); } else ApplyTrim(sender, e); e.Handled = true; }
             if (e.Key == Key.Escape) { ShowInspector(); Timeline.Focus(); }
             return;
         }
@@ -173,14 +188,23 @@ public partial class MontageWindow
                 default: return;
             }
         }
+        else if (Array.IndexOf(_keys,e.Key) is int action && action >= 0)
+        {
+            if (!e.IsRepeat) switch (action)
+            {
+                case 0: Split(sender,e); break;
+                case 1: ToggleStretch(sender,e); break;
+                case 2: RippleBox.IsChecked = !_project.Ripple; ToggleRipple(sender,e); break;
+                case 3: Mark(true); break;
+                case 4: Mark(false); break;
+                case 5: Delete(sender,e); break;
+                case 6: Play(sender,e); break;
+            }
+        }
         else switch (e.Key)
         {
-            case Key.Space: if (!e.IsRepeat) Play(sender, e); break;
-            case Key.S: Split(sender, e); break;
-            case Key.I: Mark(true); break;
-            case Key.O: Mark(false); break;
+            case Key.S when _keys[0] == Key.C: Split(sender,e); break;
             case Key.F: Fit(sender, e); break;
-            case Key.Delete: Delete(sender, e); break;
             case Key.Left: BackFrame(sender, e); break;
             case Key.Right: NextFrame(sender, e); break;
             case Key.Home: Home(sender, e); break;

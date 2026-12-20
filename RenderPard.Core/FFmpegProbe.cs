@@ -209,6 +209,12 @@ public partial class FFmpegWrapper
                             task.SourceVideoBitrateKbps = br / 1000;
                         }
                     }
+                    if (stream.TryGetProperty("pix_fmt", out var pixels))
+                    {
+                        var fmt = pixels.GetString() ?? "";
+                        task.HasAlphaTag = fmt.StartsWith("yuva") || fmt.StartsWith("gbrap") ||
+                            fmt.StartsWith("rgba") || fmt.StartsWith("bgra") || fmt is "argb" or "abgr" or "ya8" or "pal8";
+                    }
                     task.VideoWidth = stream.GetProperty("width").GetInt32();
                     task.VideoHeight = stream.GetProperty("height").GetInt32();
 
@@ -225,7 +231,7 @@ public partial class FFmpegWrapper
                     {
                         if (tags.TryGetProperty("rotate", out var angle) && int.TryParse(angle.ToString(), out int rotation))
                             task.Rotation = rotation;
-                        task.HasAlphaTag = tags.EnumerateObject().Any(tag =>
+                        task.HasAlphaTag |= tags.EnumerateObject().Any(tag =>
                             tag.Name.Equals("alpha_mode", StringComparison.OrdinalIgnoreCase) && tag.Value.ToString() == "1");
                     }
                     if (stream.TryGetProperty("side_data_list", out var data))

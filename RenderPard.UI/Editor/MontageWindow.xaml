@@ -4,7 +4,7 @@
         xmlns:editor="clr-namespace:RenderPard.UI.Editor"
         Title="{DynamicResource MontageTitle}" Width="1260" Height="842" MinHeight="660" MinWidth="960"
         Style="{StaticResource AnipardWindowStyle}" Background="#101114"
-        WindowStartupLocation="CenterOwner" AllowDrop="True" Drop="DropFiles"
+        WindowStartupLocation="CenterOwner" AllowDrop="True" Drop="DropFiles" PreviewDragOver="PreviewLaneDrop" PreviewDragLeave="ClearLaneDrop"
         PreviewKeyDown="KeyPressed" Closing="WindowClosing">
     <Window.Resources>
         <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
@@ -41,7 +41,7 @@
             <RowDefinition Height="48"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="40"/>
-            <RowDefinition Height="218"/>
+            <RowDefinition Height="250"/>
             <RowDefinition Height="15"/>
             <RowDefinition Height="27"/>
         </Grid.RowDefinitions>
@@ -59,7 +59,8 @@
         </Border>
         <DockPanel Grid.Row="1" Margin="12,0">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                <ComboBox x:Name="CanvasSize" Width="140" ToolTip="{DynamicResource MontageFrameSize}" Margin="0,0,6,0" SelectionChanged="FormatChanged"/>
+                <ComboBox x:Name="Profiles" Width="153" Margin="0,0,6,0" SelectionChanged="PickProfile" ToolTip="{DynamicResource MontagePresets}"/>
+                <Button x:Name="CanvasSize" Click="OpenFraming" Foreground="#FFB54A" ToolTip="{DynamicResource MontageFrameSize}" Margin="0,0,6,0"/>
                 <ComboBox x:Name="FrameRate" ItemStringFormat="{}{0:0.###}" Width="89" ToolTip="{DynamicResource MontageFrameRate}" Margin="0,0,6,0" SelectionChanged="FormatChanged"/>
                 <Button Content="{DynamicResource MontageExport}" Click="ShowExport" Width="119" Margin="3,0,0,0"
                         Background="#FFB142" BorderBrush="#FFB142" Foreground="#161718" FontWeight="SemiBold"/>
@@ -95,7 +96,7 @@
                         </UniformGrid>
                     </StackPanel>
                     <Grid>
-                        <ListBox x:Name="Bin" Background="#14161A" BorderThickness="0" Foreground="#ECEDF0"
+                        <ListBox x:Name="Bin" ToolTip="{DynamicResource MontageSourceHelp}" Background="#14161A" BorderThickness="0" Foreground="#ECEDF0"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch"
                                  MouseDoubleClick="BinDoubleClick" PreviewMouseLeftButtonDown="BinDown" PreviewMouseMove="BinMove">
                             <ListBox.ItemContainerStyle>
@@ -132,7 +133,7 @@
             </Border>
             <Grid Grid.Column="1" Margin="8,0">
                 <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="44"/></Grid.RowDefinitions>
-                <Border Background="#08090B" CornerRadius="5">
+                <Border x:Name="ProgramView" Background="#08090B" CornerRadius="5">
                     <Grid>
                         <Viewbox Stretch="Uniform">
                             <editor:PreviewMonitor x:Name="Monitor" Width="1920" Height="1080"/>
@@ -144,6 +145,32 @@
                             <Button Tag="Video" Content="{DynamicResource MontageChooseVideo}" Width="144" Click="AddFiles" Margin="0,15,0,0"/>
                         </StackPanel>
                     </Grid>
+                </Border>
+                <Border x:Name="SourceView" Grid.RowSpan="2" Background="#12151A" Panel.ZIndex="2" Visibility="Collapsed">
+                    <DockPanel>
+                        <DockPanel DockPanel.Dock="Top">
+                            <Button DockPanel.Dock="Right" Content="{DynamicResource MontageBackToEdit}" Click="HideSource"/>
+                            <TextBlock x:Name="SourceName" TextTrimming="CharacterEllipsis" Foreground="#FFB54A" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <StackPanel DockPanel.Dock="Bottom">
+                            <Slider x:Name="SourceSlider" ValueChanged="SourceSeek" IsMoveToPointEnabled="True"/>
+                            <WrapPanel HorizontalAlignment="Center">
+                                <Button x:Name="SourcePlay" Click="PlaySource" Content="▶"/>
+                                <Button x:Name="SourceInButton" Click="SourceIn" Content="I"/>
+                                <Button x:Name="SourceOutButton" Click="SourceOut" Content="O"/>
+                                <Button Click="ResetSource" Content="{DynamicResource MontageResetRange}"/>
+                                <TextBlock x:Name="SourceTime" Style="{StaticResource Caption}"/>
+                            </WrapPanel>
+                            <WrapPanel HorizontalAlignment="Center">
+                                <Button x:Name="DragVideo" Content="{DynamicResource MontageVideoOnly}" Tag="Video" PreviewMouseLeftButtonDown="SourceDown" PreviewMouseMove="SourceDrag"/>
+                                <Button x:Name="DragAudio" Content="{DynamicResource MontageAudioOnly}" Tag="Audio" PreviewMouseLeftButtonDown="SourceDown" PreviewMouseMove="SourceDrag"/>
+                            </WrapPanel>
+                        </StackPanel>
+                        <Grid>
+                            <Viewbox Stretch="Uniform"><editor:PreviewMonitor x:Name="SourceMonitor"/></Viewbox>
+                            <TextBlock x:Name="AudioSourceLabel" Text="{DynamicResource MontageAudioSource}" Foreground="#77E3C9" FontSize="20" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        </Grid>
+                    </DockPanel>
                 </Border>
                 <Grid Grid.Row="1">
                     <TextBlock x:Name="ClockText" FontFamily="Consolas" Foreground="#FFB54A" VerticalAlignment="Center" Margin="6,0,0,0" FontSize="13"/>
@@ -178,14 +205,15 @@
                             </Grid>
                             <Button Content="{DynamicResource MontageApplyTrim}" Margin="0" Click="ApplyTrim" ToolTip="Enter"/>
                             <UniformGrid Columns="2" Margin="0,6,0,0">
-                                <Button Content="{DynamicResource MontageMarkIn}" Click="MarkIn" Margin="0,0,3,0"/>
-                                <Button Content="{DynamicResource MontageMarkOut}" Click="MarkOut" Margin="3,0,0,0"/>
+                                <Button Content="{DynamicResource MontageMarkIn}" x:Name="MarkInButton" Click="MarkIn" Margin="0,0,3,0"/>
+                                <Button Content="{DynamicResource MontageMarkOut}" x:Name="MarkOutButton" Click="MarkOut" Margin="3,0,0,0"/>
                             </UniformGrid>
                             <DockPanel Margin="0,13,0,3">
                                 <TextBlock x:Name="GainText" DockPanel.Dock="Right" Style="{StaticResource Caption}"/>
                                 <TextBlock Text="{DynamicResource MontageClipAudio}" Style="{StaticResource Caption}"/>
                             </DockPanel>
                             <Slider x:Name="Gain" Minimum="0" Maximum="1" SmallChange=".01" ValueChanged="ClipGainChanged" IsMoveToPointEnabled="True"/>
+                            <StackPanel x:Name="Effects"/>
                             <Button Content="{DynamicResource MontageReplace}" Click="Replace" Margin="0,9,0,5"/>
                             <Button Content="{DynamicResource MontageProxy}" Click="MakeProxy" Margin="0" ToolTip="{DynamicResource MontageProxyHint}"/>
                         </StackPanel>
@@ -203,7 +231,7 @@
             <StackPanel Orientation="Horizontal">
                 <Button x:Name="RecordButton" Click="Record" Foreground="#FF9CAF" Width="154" Content="{DynamicResource MontageRecord}"/>
                 <Border Width="1" Background="#36393F" Margin="6,7,12,7"/>
-                <Button Content="{DynamicResource MontageSplit}" Click="Split" ToolTip="S"/>
+                <Button x:Name="SplitButton" Content="{DynamicResource MontageSplit}" Click="Split"/>
                 <Button Content="{DynamicResource MontageDuplicate}" Click="Duplicate" ToolTip="Ctrl+D"/>
                 <Button Content="{DynamicResource MontageDelete}" Click="Delete" ToolTip="Delete"/>
                 <Button Content="←" Click="MoveLeft" ToolTip="{DynamicResource MontageMoveLeft}"/>
@@ -211,7 +239,16 @@
                 <TextBlock x:Name="FormatLabel" Style="{StaticResource Caption}" Margin="12,0,0,0"/>
             </StackPanel>
         </DockPanel>
-        <Grid Grid.Row="4" Margin="10,0">
+        <WrapPanel Grid.Row="4" Margin="10,0" VerticalAlignment="Top">
+            <Button Content="{DynamicResource MontageAddVideo}" Click="AddVideoLane"/>
+            <Button Content="{DynamicResource MontageAddAudio}" Click="AddAudioLane"/>
+            <CheckBox x:Name="RippleBox" Content="{DynamicResource MontageRipple}" VerticalAlignment="Center" Margin="10,0,15,0" Foreground="White" Click="ToggleRipple"/>
+            <Button x:Name="StretchButton" Content="{DynamicResource MontageStretch}" Click="ToggleStretch"/>
+            <Button Content="{DynamicResource MontageKeys}" Click="ConfigureKeys"/>
+            <TextBlock Text="●  Углы клипа — затухание или наплыв" Foreground="#FFB54A" VerticalAlignment="Center" FontSize="11" x:Name="EditHint" Style="{StaticResource Caption}" Margin="6,0"/>
+        </WrapPanel>
+        <ScrollBar x:Name="RowScroll" Grid.Row="4" Orientation="Vertical" HorizontalAlignment="Right" Margin="0,58,8,0" Maximum="0" SmallChange="1" LargeChange="4" ViewportSize="4" ValueChanged="RowsChanged"/>
+        <Grid Grid.Row="4" Margin="10,32,28,0">
             <Grid.ColumnDefinitions><ColumnDefinition Width="188"/><ColumnDefinition/></Grid.ColumnDefinitions>
             <StackPanel x:Name="Mixer" Background="#1E2127">
                 <TextBlock Text="{DynamicResource MontageTracks}" Margin="10,0" Height="26" Padding="0,5" Style="{StaticResource Caption}"/>
@@ -228,15 +265,20 @@
         </Grid>
         <ScrollBar x:Name="Scroll" Grid.Row="5" Margin="198,0,10,0" Orientation="Horizontal" ValueChanged="Scrolled"/>
         <DockPanel Grid.Row="6" Margin="12,0">
-            <TextBlock DockPanel.Dock="Right" Style="{StaticResource Caption}" Text="{DynamicResource MontageShortcuts}"/>
+            <TextBlock DockPanel.Dock="Right" Style="{StaticResource Caption}" x:Name="ShortcutInfo"/>
             <TextBlock x:Name="Status" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" Margin="0,0,15,0" Foreground="#C3CAD4"/>
         </DockPanel>
 
         <Border x:Name="ExportPanel" Grid.Row="1" Grid.RowSpan="6" Background="#B006080A" Visibility="Collapsed">
-            <Border Width="394" VerticalAlignment="Center" CornerRadius="10" Background="#21242A" BorderBrush="#464A52" BorderThickness="1" Padding="22">
+            <Border Width="444" VerticalAlignment="Center" CornerRadius="10" Background="#21242A" BorderBrush="#464A52" BorderThickness="1" Padding="22">
                 <StackPanel>
                     <TextBlock Text="{DynamicResource MontageExport}" FontWeight="SemiBold" FontSize="18"/>
                     <TextBlock x:Name="ExportInfo" TextWrapping="Wrap" Foreground="#BDC4D1" Margin="0,8,0,15"/>
+                    <ComboBox x:Name="ExportType" SelectedIndex="0" SelectionChanged="OutputChanged" Margin="0,0,0,12">
+                        <ComboBoxItem Content="MP4"/>
+                        <ComboBoxItem Content="Telegram · WebM / VP9"/>
+                    </ComboBox>
+                    <StackPanel x:Name="Mp4Settings">
                     <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource MontageCodec}" Margin="0,0,0,5"/>
                     <ComboBox x:Name="Codec" SelectedIndex="0">
                         <ComboBoxItem Content="H.264   ·   NVIDIA NVENC / CPU"/>
@@ -247,10 +289,36 @@
                         <TextBox x:Name="Bitrate" DockPanel.Dock="Right" Width="88" Text="12"/>
                         <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource MontageBitrate}"/>
                     </DockPanel>
-                    <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource MontageExportHint}" TextWrapping="Wrap"/>
+                    <CheckBox x:Name="NoAudio" Content="{DynamicResource MontageNoAudio}" Foreground="White" Margin="0,4,0,6"/>
+                    <TextBlock Text="{DynamicResource MontageDurationNote}" TextWrapping="Wrap">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsChecked, ElementName=NoAudio}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    </StackPanel>
+                    <StackPanel x:Name="StickerSettings" Visibility="Collapsed">
+                        <ComboBox x:Name="StickerMode" SelectedIndex="0">
+                            <ComboBoxItem Content="{DynamicResource MontagePack}"/>
+                            <ComboBoxItem Content="{DynamicResource MontageOne}"/>
+                        </ComboBox>
+                        <TextBlock x:Name="StickerHint" TextWrapping="Wrap" Foreground="#CDD3DC" Margin="0,10,0,4"/>
+                    </StackPanel>
+                    <Border Background="#373A42" Height="1" Margin="0,14"/>
+                    <TextBlock Text="{DynamicResource MontagePresets}" Style="{StaticResource Caption}" Margin="0,0,0,5"/>
+                    <DockPanel>
+                        <Button Content="{DynamicResource MontageDelete}" DockPanel.Dock="Right" Click="DeleteProfile"/>
+                        <Button Content="{DynamicResource MontageSave}" DockPanel.Dock="Right" Click="SaveProfile"/>
+                        <TextBox x:Name="PresetName" MaxLength="60" Margin="0,0,6,0"/>
+                    </DockPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
                         <Button Content="{DynamicResource MontageCancel}" Click="HideExport"/>
-                        <Button Content="{DynamicResource MontageSaveMp4}" Click="Export" Background="#FFB54A" Foreground="#151515" Margin="3,0,0,0"/>
+                        <Button x:Name="ExportButton" Content="{DynamicResource MontageSaveMp4}" Click="Export" Background="#FFB54A" Foreground="#151515" Margin="3,0,0,0"/>
                     </StackPanel>
                 </StackPanel>
             </Border>

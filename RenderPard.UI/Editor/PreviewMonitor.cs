@@ -5,7 +5,7 @@ using RenderPard.Core.Models;
 namespace RenderPard.UI.Editor;
 
 // One WPF decoder per active track, plus a paused standby player for the next shot.
-// The clock belongs to the project. Seeking never starts an export or a new FFmpeg process.
+// Transparent footage uses a separate BGRA stream because MediaPlayer discards alpha.
 public sealed class PreviewMonitor : FrameworkElement
 {
     private sealed class Slot(EditClip clip, string path)
@@ -13,6 +13,7 @@ public sealed class PreviewMonitor : FrameworkElement
         public readonly MediaPlayer Player = new() { ScrubbingEnabled = true, Volume = 0 };
         public readonly string Path = path;
         public EditClip Clip = clip;
+        public AlphaPreview? Alpha;
         public long LastSeek;
         public bool Ready;
         public bool Running;
@@ -20,32 +21,43 @@ public sealed class PreviewMonitor : FrameworkElement
         public void Close()
         {
             Closed = true;
+            Alpha?.Dispose();
             Player.Close();
         }
     }
 
-    private readonly Slot?[] _playing = new Slot?[4];
-    private readonly Slot?[] _next = new Slot?[4];
+    private Slot?[] _playing = new Slot?[4];
+    private Slot?[] _next = new Slot?[4];
     private EditClip[][] _tracks = [[], [], [], []];
     private EditSequence _sequence = new();
     private double _time;
     private bool _running;
-    private Slot? _visible;
     internal PreviewCache? Cache { get; set; }
     internal event Action<string>? Message;
 
     internal void SetSequence(EditSequence sequence)
     {
+        sequence = sequence.PlaybackPlan();
         bool rebuild = _sequence.Clips != sequence.Clips;
         _sequence = sequence;
-        if (!rebuild) return;
-        _tracks = Enum.GetValues<Lane>().Select(l => sequence.Track(l).ToArray()).ToArray();
+        if (!rebuild && sequence.Levels.Count == _tracks.Length) return;
+        int count = sequence.Levels.Count;
+        for (int i = count; i < _playing.Length; i++) { _playing[i]?.Close(); _next[i]?.Close(); }
+        Array.Resize(ref _playing,count);
+        Array.Resize(ref _next,count);
+        _tracks = sequence.Lanes.Select(l => sequence.Track(l).ToArray()).ToArray();
         InvalidateVisual();
     }
 
     private Slot Open(EditClip clip, string path)
     {
         var slot = new Slot(clip, path);
+        if (clip.Source.Alpha && _sequence.IsVideo(clip.Lane))
+        {
+            slot.Alpha = new AlphaPreview(clip.Source,InvalidateVisual,ex => Message?.Invoke(ex.Message));
+            slot.Alpha.Seek(clip.In);
+            if (!clip.Source.HasAudio) return slot;
+        }
         var player = slot.Player;
         player.MediaOpened += (_, _) =>
         {
@@ -71,10 +83,12 @@ public sealed class PreviewMonitor : FrameworkElement
 
     private void Align(Slot slot, bool seek)
     {
+        slot.Alpha?.Seek(slot.Clip.SourceTime(_time));
         if (!slot.Ready) return;
         var player = slot.Player;
         double target = slot.Clip.SourceTime(_time);
-        double gain = _sequence.Gain(slot.Clip);
+        double gain = _sequence.Gain(slot.Clip) * slot.Clip.Envelope(_time-slot.Clip.Start,true);
+        if (player.SpeedRatio != slot.Clip.Rate) player.SpeedRatio = slot.Clip.Rate;
         if (player.Volume != gain) player.Volume = gain;
         // Give long-GOP decoders time to settle before correcting clock drift.
         long now = Environment.TickCount64;
@@ -106,6 +120,7 @@ public sealed class PreviewMonitor : FrameworkElement
             Slot? active = _playing[i];
             string? path = clip == null ? null : Cache?.Resolve(clip.Source.Path) ?? clip.Source.Path;
             bool changed = active?.Clip.Id != clip?.Id || active?.Path != path;
+            if (changed || clip is { OpacityRamp: > 0 } or { FadeIn: > 0 } or { FadeOut: > 0 }) InvalidateVisual();
             if (changed)
             {
                 if (active != null && active.Path == path && _next[i]?.Clip.Id != clip?.Id)
@@ -138,22 +153,37 @@ public sealed class PreviewMonitor : FrameworkElement
             if (running && upcoming != null && _next[i] == null)
                 _next[i] = Open(upcoming, Cache?.Resolve(upcoming.Source.Path) ?? upcoming.Source.Path);
         }
-        var visible = _playing[(int)Lane.Cutaway] ?? _playing[(int)Lane.Video];
-        if (_visible != visible)
-        {
-            _visible = visible;
-            InvalidateVisual();
-        }
     }
 
     protected override void OnRender(DrawingContext dc)
     {
         dc.DrawRectangle(Brushes.Black, null, new Rect(RenderSize));
-        if (_visible is not { Ready: true } slot) return;
-        var source = slot.Clip.Source;
-        double scale = Math.Min(ActualWidth / source.Width, ActualHeight / source.Height);
-        double width = source.Width * scale, height = source.Height * scale;
-        dc.DrawVideo(slot.Player, new Rect((ActualWidth - width) / 2, (ActualHeight - height) / 2, width, height));
+        foreach (var slot in _playing.Where(s => s != null).OrderBy(s => s!.Clip.Layer ?? (int)s.Clip.Lane).ThenBy(s => s!.Clip.Start))
+        {
+            if (slot == null || !_sequence.IsVideo(slot.Clip.Lane)) continue;
+            var clip = slot.Clip;
+            var source = clip.Source;
+            double scale = clip.Scale * Math.Min(ActualWidth / source.Width, ActualHeight / source.Height);
+            double width = source.Width * scale, height = source.Height * scale;
+            if (clip.Frame.Fill) { width = clip.Scale * ActualWidth; height = clip.Scale * ActualHeight; }
+            var rect = new Rect((ActualWidth - width) * clip.X, (ActualHeight - height) * clip.Y, width, height);
+            if (clip.OpacityRamp > 0) dc.PushOpacity(Math.Clamp((_time-clip.Start)/clip.OpacityRamp,0,1));
+            var picture = rect;
+            if (clip.Frame.Fill)
+            {
+                var area = clip.Frame.Area(source,_sequence.Width,_sequence.Height);
+                dc.PushClip(new RectangleGeometry(rect));
+                picture = new Rect(rect.X - area.Left * width / area.Width, rect.Y - area.Top * height / area.Height,
+                    source.Width * width / area.Width, source.Height * height / area.Height);
+            }
+            if (slot.Alpha != null) dc.DrawImage(slot.Alpha.Frame,picture);
+            else if (slot.Ready) dc.DrawVideo(slot.Player,picture);
+            if (clip.Frame.Fill) dc.Pop();
+            double opacity = 1 - clip.Envelope(_time - clip.Start,false);
+            if (opacity > 0)
+                dc.DrawRectangle(new SolidColorBrush((Color)ColorConverter.ConvertFromString("#" + clip.Color)) { Opacity = opacity },null,rect);
+            if (clip.OpacityRamp > 0) dc.Pop();
+        }
     }
 
     internal void Close()
@@ -161,7 +191,6 @@ public sealed class PreviewMonitor : FrameworkElement
         foreach (var slot in _playing.Concat(_next)) slot?.Close();
         Array.Clear(_playing);
         Array.Clear(_next);
-        _visible = null;
         Cache = null;
     }
 }

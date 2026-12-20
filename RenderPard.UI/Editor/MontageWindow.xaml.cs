@@ -18,8 +18,8 @@ public partial class MontageWindow : Window
     private readonly DispatcherTimer _tick = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(20) };
     private readonly Stopwatch _clock = new();
     private readonly List<(EditSequence Project, Guid Selected)> _undo = [], _redo = [];
-    private readonly Slider[] _levels = new Slider[4];
-    private readonly Button[] _mutes = new Button[4];
+    private Slider[] _levels = new Slider[4];
+    private Button[] _mutes = new Button[4];
     private readonly Action<TranscodeTask> _enqueue;
     private EditSequence _project = new();
     private EditSequence? _saved;
@@ -30,7 +30,6 @@ public partial class MontageWindow : Window
     private bool _refresh = true, _seekPending, _busy, _closed;
     private long _lastGainChange;
     private string _lastGainKey = "";
-    private static readonly (int W, int H)[] Sizes = [(1920,1080), (1080,1920), (1080,1080), (1280,720), (720,1280), (3840,2160)];
     private static readonly double[] Rates = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
     private static string L(string ru, string en) => App.Settings.Language == "en-US" ? en : ru;
     private static string Seconds(double value) => value.ToString("0.######", CultureInfo.InvariantCulture);
@@ -50,13 +49,14 @@ public partial class MontageWindow : Window
         Monitor.Cache = _cache;
         _cache.Message += Notify;
         Monitor.Message += Notify;
-        _cache.ProxyReady += _ => Sync(true);
+        SourceMonitor.Message += Notify;
+        _cache.ProxyReady += _ => { Sync(true); SyncSource(true); };
         Timeline.Message += Notify;
-        Timeline.SelectClip += id => { _selected = id; ShowInspector(); Timeline.InvalidateVisual(); };
-        Timeline.Seek += time => { if (_recording == null) { Pause(); SeekTo(time); } };
+        Timeline.SelectClip += id => { if (_source != null) HideSource(this, new RoutedEventArgs()); Pause(); _selected = id; ShowInspector(); Timeline.InvalidateVisual(); };
+        Timeline.Seek += time => { if (_recording == null) { if (_source != null) HideSource(this, new RoutedEventArgs()); Pause(); SeekTo(time); } };
         Timeline.TrimPreview += (sequence, time) =>
         {
-            if (_busy || _recording != null) return;
+            if (sequence != null && (_busy || _recording != null)) return;
             Monitor.SetSequence(sequence ?? _project);
             _trimTime = sequence == null ? null : time;
             _seekPending = true;
@@ -65,13 +65,15 @@ public partial class MontageWindow : Window
         Timeline.Edited += next =>
         {
             if (_busy) return;
+            bool added = next.Levels.Count > _project.Levels.Count;
             Commit(next, _selected);
-            if (Selected is { } c) SeekTo(Math.Clamp(_time, c.Start, Math.Max(c.Start, c.End - 1 / _project.Fps)));
+            if (added) RowScroll.Value = next.VideoTracks[^1] ? 0 : RowScroll.Maximum;
         };
         Timeline.Zoom += (factor, x) => ZoomAt(Math.Log2(factor), x);
-        CreateMixer();
+        ReadKeys();
+        LoadProfiles();
         _tick.Tick += Tick;
-        _project = project ?? new EditSequence();
+        _project = project ?? new EditSequence { Ripple = false };
         _saved = project == null ? _project : null;
         _selected = _project.Clips.FirstOrDefault()?.Id ?? Guid.Empty;
         _refresh = false;
@@ -152,27 +154,24 @@ public partial class MontageWindow : Window
         EmptyHelp.Visibility = _project.Duration == 0 ? Visibility.Visible : Visibility.Collapsed;
         TotalText.Text = Stamp(_project.Duration);
         FormatLabel.Text = $"{_project.Width} × {_project.Height}  ·  {_project.Fps:0.###} fps";
-        CanvasSize.ItemsSource = Sizes.Append((_project.Width, _project.Height)).Distinct().Select(x => $"{x.Item1} × {x.Item2}").ToList();
-        CanvasSize.SelectedItem = $"{_project.Width} × {_project.Height}";
+        CanvasSize.Content = L("Кадр","Frame") + $"  {_project.Width} × {_project.Height}  ▾";
+        Profiles.SelectedItem = _profiles.FirstOrDefault(p => p.Name==_project.Profile?.Name) ?? _profiles[0];
         FrameRate.ItemsSource = Rates.Prepend(_project.Fps).DistinctBy(x => Math.Round(x, 3)).Order().ToList();
         FrameRate.SelectedItem = _project.Fps;
-        for (int i = 0; i < 4; i++)
-        {
-            _levels[i].Value = _project.Levels[i];
-            _levels[i].ToolTip = $"{_levels[i].Value:P0}";
-            _mutes[i].Content = _project.Muted[i] ? "\uE74F" : "\uE767";
-            _mutes[i].Foreground = _project.Muted[i] ? Brushes.Salmon : Brushes.LightGray;
-        }
+        RippleBox.IsChecked = _project.Ripple;
+        RowScroll.Maximum = _project.Levels.Count - 4;
+        CreateMixer();
         _refresh = false;
         ShowInspector();
         RefreshScale();
-        SeekTo(_time);
+        UpdateHead(false);
         Sync(true);
     }
 
     private void ShowInspector()
     {
         _refresh = true;
+        _applyFields = null;
         Timeline.Selected = _selected;
         var c = Selected;
         Inspector.Visibility = c == null ? Visibility.Collapsed : Visibility.Visible;
@@ -185,8 +184,9 @@ public partial class MontageWindow : Window
             InBox.Text = Seconds(c.In);
             OutBox.Text = Seconds(c.Out);
             StartBox.Text = Seconds(c.Start);
-            StartBox.IsEnabled = c.Lane != Lane.Video;
-            Gain.IsEnabled = c.Source.HasAudio;
+            StartBox.IsEnabled = !_project.Ripple || c.Lane != Lane.Video;
+            ShowEffects(c);
+            Gain.IsEnabled = c.Source.HasAudio && !c.VideoOnly;
             Gain.Value = c.Source.HasAudio ? c.Gain : 0;
             GainText.Text = $"{Gain.Value:P0}";
         }
@@ -197,11 +197,18 @@ public partial class MontageWindow : Window
     {
         string[] labels = [L("Видео", "Video"), L("Перебивки", "Cutaways"), L("Музыка", "Music"), L("Озвучка", "Voice")];
         string[] colors = ["#8ECAFF", "#BAB2FF", "#77E3C9", "#FFB1BE"];
-        foreach (var lane in TimelineView.Rows)
+        Mixer.Children.RemoveRange(1, Mixer.Children.Count - 1);
+        _levels = new Slider[_project.Levels.Count];
+        _mutes = new Button[_levels.Length];
+        Timeline.Rows = OrderedRows().Skip((int)RowScroll.Value).Take(4).ToArray();
+        Timeline.InvalidateVisual();
+        foreach (var lane in Timeline.Rows)
         {
             int i = (int)lane;
+            bool video = _project.IsVideo(lane);
+            string labelText = i < 4 ? labels[i] : (video ? "V" : "A") + _project.Lanes.Count(l => (int)l <= i && _project.IsVideo(l) == video);
             var grid = new Grid { Height = TimelineView.Row, Margin = new Thickness(5, 0, 3, 0) };
-            var label = new Button { Content = labels[i], Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(colors[i])),
+            var label = new Button { Content = labelText, Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(colors[i < 4 ? i : video ? 1 : 2])),
                 Style = (Style)FindResource("Tool"), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
                 Tag = lane, ToolTip = L("Добавить файл", "Add file") };
             label.Click += AddFiles;
@@ -224,15 +231,31 @@ public partial class MontageWindow : Window
             grid.Children.Add(mute);
             grid.Children.Add(add);
             grid.Children.Add(level);
+            level.Value = _project.Levels[i];
+            level.ToolTip = $"{level.Value:P0}";
+            mute.Content = _project.Muted[i] ? "\uE74F" : "\uE767";
+            mute.Foreground = _project.Muted[i] ? Brushes.Salmon : Brushes.LightGray;
             Mixer.Children.Add(grid);
         }
     }
 
     private void FormatChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_refresh || CanvasSize.SelectedItem is not string size || FrameRate.SelectedItem is not double fps) return;
-        var parts = size.Split('×');
-        Commit(_project with { Width = int.Parse(parts[0]), Height = int.Parse(parts[1]), Fps = fps }, _selected);
+        if (_refresh || FrameRate.SelectedItem is not double fps) return;
+        Commit(_project with { Fps = fps }, _selected);
+    }
+
+    private void OpenFraming(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _recording != null || _finishing) return;
+        Pause();
+        HideSource(sender,e);
+        var clip = Selected is { } current && _project.IsVideo(current.Lane) ? current :
+            _project.Clips.Where(c => _project.IsVideo(c.Lane) && c.Start <= _time && _time < c.End)
+                .MaxBy(c => c.Lane) ?? _project.Clips.FirstOrDefault(c => _project.IsVideo(c.Lane));
+        var dialog = new FrameWindow(_project,clip,_time,_cache) { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.Result is { } result)
+            Commit(result,clip?.Id ?? _selected);
     }
 
     private void ClipGainChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -254,9 +277,8 @@ public partial class MontageWindow : Window
         if (Selected is not { } c) return;
         if (!Parse(InBox.Text, out double start) || !Parse(OutBox.Text, out double end) || !Parse(StartBox.Text, out double position))
             throw new InvalidDataException(L("Введите время в секундах.", "Enter seconds."));
-        var clip = c with { In = start, Out = end, Start = c.Lane == Lane.Video ? c.Start : position };
+        var clip = c with { In = start, Out = end, Start = _project.Ripple && c.Lane == Lane.Video ? c.Start : position };
         Commit(_project.Update(clip), c.Id);
-        SeekTo(clip.Start);
         Timeline.Focus();
     });
 
@@ -266,15 +288,14 @@ public partial class MontageWindow : Window
     {
         if (Selected is not { } c) return;
         if (_time < c.Start || _time > c.End) throw new InvalidDataException(L("Поставьте курсор внутри клипа.", "Move inside the selected clip."));
-        var clip = left ? c with { In = c.SourceTime(_time), Start = c.Lane == Lane.Video ? c.Start : _time }
+        var clip = left ? c with { In = c.SourceTime(_time), Start = _project.Ripple ? c.Start : _time }
                         : c with { Out = c.SourceTime(_time) };
         Commit(_project.Update(clip), clip.Id);
-        if (left) SeekTo(clip.Start);
     });
 
     private void Split(object sender, RoutedEventArgs e) => TryEdit(() =>
     {
-        var clip = Selected ?? _project.Track(Lane.Video).FirstOrDefault(c => c.Start <= _time && c.End > _time);
+        var clip = _project.Track(Selected?.Lane ?? Lane.Video).FirstOrDefault(c => c.Start <= _time && c.End > _time);
         if (clip == null) return;
         var next = _project.Split(clip.Id, _time);
         Commit(next, next.Track(clip.Lane).First(c => Math.Abs(c.Start - _time) < 1e-6).Id);
@@ -286,10 +307,9 @@ public partial class MontageWindow : Window
         var next = _project.Add(clip.Source, clip.Lane, clip.End);
         var added = next.Track(clip.Lane).Single(c => _project.Find(c.Id) == null);
         next = next.Update(clip with { Id = added.Id, Start = added.Start });
-        if (clip.Lane == Lane.Video)
+        if (_project.Ripple && clip.Lane == Lane.Video)
             next = next.Reorder(added.Id, _project.Track(Lane.Video).ToList().IndexOf(clip) + 1);
         Commit(next, added.Id);
-        SeekTo(Selected!.Start);
     });
 
     private void Delete(object sender, RoutedEventArgs e) => TryEdit(() =>
@@ -305,10 +325,9 @@ public partial class MontageWindow : Window
     private void Shift(int direction) => TryEdit(() =>
     {
         if (Selected is not { } c) return;
-        var next = c.Lane == Lane.Video ? _project.Reorder(c.Id, _project.Track(c.Lane).ToList().IndexOf(c) + direction)
+        var next = _project.Ripple && c.Lane == Lane.Video ? _project.Reorder(c.Id, _project.Track(c.Lane).ToList().IndexOf(c) + direction)
             : _project.Update(c with { Start = Math.Max(0, c.Start + direction / _project.Fps) });
         Commit(next, c.Id);
-        SeekTo(Selected!.Start);
     });
 
     private void Undo(object sender, RoutedEventArgs e) => Travel(true);

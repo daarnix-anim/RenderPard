@@ -20,6 +20,7 @@ public partial class MontageWindow
         if (_recording != null) { FinishRecording(); return; }
         if (_busy || _finishing) return;
         Pause();
+        HideSource(sender,e);
         if (_project.Duration <= 0 || _time >= _project.Duration)
         {
             Notify(L("Поместите курсор внутри основного видео.", "Place the cursor inside the main video."));

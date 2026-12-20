@@ -11,7 +11,8 @@ namespace RenderPard.UI.Editor;
 public sealed class TimelineView : FrameworkElement
 {
     internal const int Ruler = 26, Row = 48;
-    internal static readonly Lane[] Rows = [Lane.Cutaway, Lane.Video, Lane.Music, Lane.Voice];
+    internal bool StretchEdge { get; set; }
+    internal Lane[] Rows = [Lane.Cutaway, Lane.Video, Lane.Music, Lane.Voice];
     private static readonly Brush[] Ink = [Paint("#38688F"), Paint("#565090"), Paint("#19695F"), Paint("#92475C")];
     private static readonly Brush[] Accent = [Paint("#8ECAFF"), Paint("#BAB2FF"), Paint("#77E3C9"), Paint("#FFB1BE")];
     private static readonly Brush Background = Paint("#111317"), Alternating = Paint("#171A20"), Grid = Paint("#292D35"),
@@ -39,10 +40,43 @@ public sealed class TimelineView : FrameworkElement
     internal bool Dragging => IsMouseCaptured;
     internal double X(double time) => (time - Offset) * Scale;
     internal double Time(double x) => Math.Max(0, Offset + x / Scale);
-    internal static Lane? LaneAt(double y) => y >= Ruler && y < Ruler + Row * 4 ? Rows[(int)((y - Ruler) / Row)] : null;
+    internal Lane? LaneAt(double y) => y >= Ruler && y < Ruler + Row * 4 ? Rows[(int)((y - Ruler) / Row)] : null;
     private EditClip? _drag;
     private Point _origin;
     private int _edge;
+    private bool _fade, _audio, _single, _reset;
+    private double _initial;
+    private bool? _drop;
+    internal bool? NewLaneAt(double y) => y >= -10 && y < Ruler ? true :
+        y >= Ruler + 4*Row - 5 && y <= Ruler + 4*Row + 35 ? false : null;
+
+    internal void DropHint(bool? video)
+    {
+        if (_drop == video) return;
+        _drop = video;
+        InvalidateVisual();
+    }
+
+    private bool Handle(EditClip c, Point p, out bool audio)
+    {
+        double dy = p.Y - Ruler - Array.IndexOf(Rows,c.Lane)*Row;
+        audio = !Sequence.IsVideo(c.Lane) || dy > Row/2;
+        if (audio && (c.VideoOnly || !c.Source.HasAudio)) return false;
+        return (dy <= 14 || dy >= Row-14 && audio && Sequence.IsVideo(c.Lane)) &&
+            Math.Min(p.X-X(c.Start),X(c.End)-p.X) <= Math.Min(14,c.Length*Scale/2);
+    }
+
+    private double FadeValue(EditClip c)
+    {
+        bool left = _edge < 0;
+        var other = Sequence.Neighbour(c,left);
+        if (!_single && other != null)
+        {
+            var right = left ? c : other;
+            return (_audio ? right.Crossfade : right.Dissolve)/2;
+        }
+        return _audio ? left ? c.AudioIn : c.AudioOut : left ? c.FadeIn : c.FadeOut;
+    }
     private bool _moving;
     private EditSequence? _pending;
 
@@ -79,7 +113,10 @@ public sealed class TimelineView : FrameworkElement
             double left = X(clip.Start), right = X(clip.End);
             if (right < 0 || left >= w) continue;
             int lane = (int)clip.Lane;
-            double top = Ruler + Array.IndexOf(Rows, clip.Lane) * Row + 3;
+            int row = Array.IndexOf(Rows, clip.Lane);
+            if (row < 0) continue;
+            lane = lane < 4 ? lane : view.IsVideo(clip.Lane) ? 1 : 2;
+            double top = Ruler + row * Row + 3;
             bool selected = clip.Id == Selected;
             var rect = new Rect(left + 1, top, Math.Max(2, right - left - 2), Row - 7);
             dc.DrawRoundedRectangle(Ink[lane], null, rect, 4, 4);
@@ -91,14 +128,14 @@ public sealed class TimelineView : FrameworkElement
                 x += 62;
             }
             Label(clip.Source.Name, x, top + 3, Math.Min(w, right) - x - 6, Brushes.White);
-            if (Peaks.TryGetValue(clip.Source.Path, out var samples))
+            if (!clip.VideoOnly && Peaks.TryGetValue(clip.Source.Path, out var samples))
             {
                 var waveform = new StreamGeometry();
                 using (var ctx = waveform.Open())
                 {
                     for (double px = x; px < Math.Min(right - 5, w); px += 2)
                     {
-                        double source = clip.In + (px - left) / Scale;
+                        double source = clip.In + (px - left) * clip.Rate / Scale;
                         int index = Math.Clamp((int)(source / clip.Source.Duration * samples.Length), 0, samples.Length - 1);
                         double size = Math.Max(.5, Math.Sqrt(samples[index]) * 10);
                         ctx.BeginFigure(new Point(px, top + 28 - size), false, false);
@@ -108,7 +145,32 @@ public sealed class TimelineView : FrameworkElement
                 dc.DrawGeometry(null, new Pen(Accent[lane], 1), waveform);
             }
             else Label($"{clip.Length:0.##} s", x, top + 21, right - x, Accent[lane], 10);
-            if (view.Muted[lane] && lane >= 2) dc.DrawRectangle(Shade, null, rect);
+            if (view.Muted[(int)clip.Lane]) dc.DrawRectangle(Shade, null, rect);
+            bool video = view.IsVideo(clip.Lane);
+            bool sound = clip.Source.HasAudio && !clip.VideoOnly;
+            void DrawFade(double start, double endFade, double join, bool audio)
+            {
+                var color = audio ? Brushes.Aquamarine : Highlight;
+                var pen = new Pen(color,1.5);
+                double baseline = top + (video && sound ? audio ? 38 : 17 : 38);
+                double high = top + (video && sound && audio ? 23 : 3);
+                if (start > 0) dc.DrawLine(pen,new Point(left,baseline),new Point(Math.Min(right,left+start*Scale),high));
+                if (endFade > 0) dc.DrawLine(pen,new Point(Math.Max(left,right-endFade*Scale),high),new Point(right,baseline));
+                if (join > 0)
+                {
+                    double width = join * Scale / 2;
+                    dc.DrawRectangle(Shade,null,new Rect(left,high,width,baseline-high));
+                    dc.DrawLine(pen,new Point(left,(baseline+high)/2),new Point(left+width,high));
+                    dc.DrawLine(pen,new Point(left,(baseline+high)/2),new Point(left+width,baseline));
+                }
+                if (right-left < 8) return;
+                double r = Math.Min(4,(right-left)/6);
+                double y = top + (video && audio ? 35 : 6);
+                foreach (double xHandle in new[] {left+2+r,right-2-r})
+                    dc.DrawEllipse(color,new Pen(Background,1),new Point(xHandle,y),r,r);
+            }
+            if (video) DrawFade(clip.FadeIn,clip.FadeOut,clip.Dissolve,false);
+            if (sound) DrawFade(clip.AudioIn,clip.AudioOut,clip.Crossfade,true);
             if (selected)
             {
                 dc.DrawRoundedRectangle(null, new Pen(Highlight, 2.5), rect, 4, 4);
@@ -116,6 +178,31 @@ public sealed class TimelineView : FrameworkElement
                     dc.DrawRoundedRectangle(Highlight, null, new Rect(grip, top + 10, 3, 21), 1, 1);
             }
             dc.Pop();
+        }
+        foreach (var clip in view.Clips)
+        {
+            int row = Array.IndexOf(Rows,clip.Lane);
+            if (row < 0 || clip.Crossfade + clip.Dissolve <= 0) continue;
+            bool both = view.IsVideo(clip.Lane) && clip.Source.HasAudio && !clip.VideoOnly;
+            double top = Ruler + row*Row + 3;
+            void Join(double duration, bool audio)
+            {
+                if (duration <= 0) return;
+                double width = duration*Scale/2, x = X(clip.Start);
+                double low = top + (both && !audio ? 17 : 38), high = top + (both && audio ? 23 : 3);
+                var pen = new Pen(audio ? Brushes.Aquamarine : Highlight,1.5);
+                dc.DrawRectangle(Shade,null,new Rect(x-width,high,width,low-high));
+                dc.DrawLine(pen,new Point(x-width,high),new Point(x,(high+low)/2));
+                dc.DrawLine(pen,new Point(x-width,low),new Point(x,(high+low)/2));
+            }
+            Join(clip.Dissolve,false);
+            Join(clip.Crossfade,true);
+        }
+        if (_drop is bool addVideo)
+        {
+            double top = addVideo ? 0 : h-22;
+            dc.DrawRectangle(addVideo ? Ink[0] : Ink[2],null,new Rect(0,top,w,22));
+            Label(addVideo ? "＋ Новая видеодорожка" : "＋ Новая аудиодорожка",10,top+3,w-20,Brushes.White);
         }
         double end = X(view.Duration);
         if (view.Duration > 0 && end < w)
@@ -140,10 +227,20 @@ public sealed class TimelineView : FrameworkElement
         _origin = e.GetPosition(this);
         _drag = Hit(_origin);
         _edge = _drag == null ? 0 : Edge(_drag, _origin);
+        _reset = e.ClickCount == 2;
+        _fade = _drag != null && Handle(_drag,_origin,out _audio);
+        if (_fade)
+        {
+            _edge = _origin.X < X(_drag!.Start + _drag.Length/2) ? -1 : 1;
+            var adjacent = Sequence.Neighbour(_drag,_edge<0);
+            _single = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || adjacent == null ||
+                _audio && (!adjacent.Source.HasAudio || adjacent.VideoOnly);
+            _initial = FadeValue(_drag);
+        }
         _moving = false;
         CaptureMouse();
         if (_drag != null) SelectClip?.Invoke(_drag.Id);
-        Seek?.Invoke(Time(_origin.X));
+        else Seek?.Invoke(Time(_origin.X));
         e.Handled = true;
     }
 
@@ -153,42 +250,77 @@ public sealed class TimelineView : FrameworkElement
         if (!Dragging)
         {
             var hit = Hit(p);
+            if (hit != null && Handle(hit,p,out bool sound))
+            {
+                Cursor = Cursors.SizeWE;
+                Message?.Invoke((sound ? "Звук" : "Видео") + "  ·  Потяните внутрь клипа. На стыке — смешивание, Shift — затухание, двойной щелчок — сброс.");
+                return;
+            }
             Cursor = hit == null ? Cursors.Cross : Edge(hit, p) != 0 ? Cursors.SizeWE : Cursors.Hand;
             return;
         }
         if (_drag == null) { Seek?.Invoke(Time(p.X)); return; }
         double pixels = p.X - _origin.X;
-        if (!_moving && Math.Abs(pixels) < 3) return;
+        if (!_moving && (p - _origin).Length < 3) return;
         _moving = true;
         var c = _drag;
         double delta = Math.Round(pixels / Scale * Sequence.Fps) / Sequence.Fps;
         double min = Math.Min(c.Length, Math.Max(EditSequence.MinClip, 1 / Sequence.Fps));
         try
         {
-            if (_edge < 0)
+            if (_fade)
             {
-                delta = Math.Clamp(delta, c.Lane == Lane.Video ? -c.In : -Math.Min(c.In, c.Start), c.Length - min);
-                _pending = Sequence.Update(c with { In = c.In + delta, Start = c.Lane == Lane.Video ? c.Start : c.Start + delta });
+                double d = Math.Max(0,_initial + (_edge < 0 ? delta : -delta));
+                _pending = Sequence.DragFade(c,_edge<0,_audio,d*(_single ? 1 : 2),_single);
+                var changed = _pending.Find(c.Id)!;
+                double duration = _single ? (_audio ? _edge<0 ? changed.AudioIn : changed.AudioOut : _edge<0 ? changed.FadeIn : changed.FadeOut)
+                    : (_audio ? (_edge<0 ? changed : _pending.Neighbour(changed,false)!).Crossfade
+                              : (_edge<0 ? changed : _pending.Neighbour(changed,false)!).Dissolve);
+                string title = _single ? "Затухание" : _audio ? "Кроссфейд" : "Наплыв";
+                Message?.Invoke($"{title}   ·   {duration:0.###} с");
+                TrimPreview?.Invoke(_pending, _edge < 0 ? c.Start+(_single ? duration/2 : 0) : c.End-(_single ? duration/2 : 0));
+                InvalidateVisual();
+                return;
+            }
+            bool? create = _edge == 0 ? NewLaneAt(p.Y) : null;
+            DropHint(create == Sequence.IsVideo(c.Lane) ? create : null);
+            if (_drop is bool video)
+            {
+                _pending = Sequence.AddTrack(video).Update(c with { Lane=(Lane)Sequence.Levels.Count, Start=Math.Max(0,c.Start+delta) });
+            }
+            else if (_edge != 0 && StretchEdge)
+            {
+                double length = Math.Clamp(c.Length + (_edge < 0 ? -delta : delta),
+                    Math.Max(min, (c.Out - c.In) / 8), (c.Out - c.In) * 8);
+                double start = _edge < 0 && !Sequence.Ripple ? c.End - length : c.Start;
+                _pending = Sequence.Update(c with { Start = start, Rate = (c.Out - c.In) / length });
+            }
+            else if (_edge < 0)
+            {
+                delta = Math.Clamp(delta, Sequence.Ripple ? -c.In / c.Rate : -Math.Min(c.In / c.Rate, c.Start), c.Length - min);
+                _pending = Sequence.Update(c with { In = Math.Max(0,c.In + delta * c.Rate), Start = Sequence.Ripple ? c.Start : c.Start + delta });
             }
             else if (_edge > 0)
-                _pending = Sequence.Update(c with { Out = Math.Clamp(c.Out + delta, Math.Min(c.In + min, c.Source.Duration), c.Source.Duration) });
-            else if (c.Lane == Lane.Video)
+                _pending = Sequence.Update(c with { Out = Math.Clamp(c.Out + delta * c.Rate, Math.Min(c.In + min * c.Rate, c.Source.Duration), c.Source.Duration) });
+            else if (Sequence.Ripple && c.Lane == Lane.Video && LaneAt(p.Y) == Lane.Video)
             {
                 int index = Sequence.Track(c.Lane).Count(other => other.Id != c.Id && Time(p.X) >= other.Start + other.Length / 2);
                 _pending = Sequence.Reorder(c.Id, index);
             }
             else
             {
+                var lane = LaneAt(p.Y) ?? c.Lane;
+                if (Sequence.IsVideo(lane) != Sequence.IsVideo(c.Lane)) lane = c.Lane;
                 double position = Math.Max(0, c.Start + delta);
-                foreach (var other in Sequence.Track(c.Lane).Where(other => other.Id != c.Id))
+                foreach (var other in Sequence.Track(lane).Where(other => other.Id != c.Id))
                 {
                     if (Math.Abs(position - other.End) * Scale < 6) position = other.End;
                     if (Math.Abs(position + c.Length - other.Start) * Scale < 6) position = other.Start - c.Length;
                 }
-                _pending = Sequence.Update(c with { Start = Math.Max(0, position) });
+                _pending = Sequence.Update(c with { Lane = lane, Start = Math.Max(0, position) });
             }
             var preview = _pending.Find(c.Id)!;
-            if (_edge != 0 && c.Source.HasVideo && c.Lane is Lane.Video or Lane.Cutaway)
+            if (_edge != 0 && c.Source.HasVideo && Sequence.IsVideo(c.Lane))
                 TrimPreview?.Invoke(_pending, _edge < 0 ? preview.Start : Math.Max(preview.Start, preview.End - 1 / Sequence.Fps));
             Message?.Invoke($"{preview.Source.Name}   ·   {preview.Start:0.###} — {preview.End:0.###} s   /   {preview.Length:0.###} s");
         }
@@ -199,13 +331,18 @@ public sealed class TimelineView : FrameworkElement
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         var result = _pending;
+        bool click = _drag != null && !_moving && !_fade;
+        if (_fade && !_moving && _reset && _drag != null)
+            result = Sequence.DragFade(_drag,_edge<0,_audio,0,_single);
         ReleaseMouseCapture();
+        if (click) Seek?.Invoke(Time(_origin.X));
         if (result != null) Edited?.Invoke(result);
     }
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
         if (_edge != 0) TrimPreview?.Invoke(null, 0);
+        DropHint(null);
         _pending = null;
         _drag = null;
         InvalidateVisual();

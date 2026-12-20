@@ -12,7 +12,7 @@ namespace RenderPard.UI.Editor;
 public partial class MontageWindow
 {
     private readonly FFmpegWrapper _engine = new();
-    private const string MediaFilter = "Video & audio|*.mp4;*.mov;*.m4v;*.mkv;*.webm;*.avi;*.mxf;*.ts;*.mts;*.m2ts;*.wmv;*.flv;*.mp3;*.wav;*.m4a;*.ogg;*.opus;*.aac;*.flac;*.wma;*.aiff;*.aif;*.caf|All files|*.*";
+    private const string MediaFilter = "Video & audio|*.mp4;*.mov;*.m4v;*.mkv;*.webm;*.avi;*.mxf;*.ts;*.mts;*.m2ts;*.wmv;*.flv;*.mp3;*.wav;*.m4a;*.ogg;*.opus;*.aac;*.flac;*.wma;*.aiff;*.aif;*.caf;*.png;*.jpg;*.jpeg;*.bmp;*.webp|All files|*.*";
     private const string ProjectFilter = "RenderPard (*.rpedit)|*.rpedit";
     private Point _binStart;
     private readonly Dictionary<string, MediaSource> _sources = new(StringComparer.OrdinalIgnoreCase);
@@ -37,13 +37,15 @@ public partial class MontageWindow
         var ct = _stop.Token;
         await Task.Run(() => _engine.ProbeTaskAsync(job, ct), ct);
         ct.ThrowIfCancellationRequested();
+        if (job.VideoWidth > 0 && Path.GetExtension(full).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".webp")
+            return MediaSource.FromProbe(job) with { Duration = 5, Still = true, Alpha = true, Fps = 30 };
         if (job.Status == TranscodeTaskStatus.Failed || job.DurationSeconds <= 0 ||
             (job.VideoWidth == 0 && !job.HasAudio))
             throw new InvalidDataException(L("Не удалось открыть ", "Cannot open ") + Path.GetFileName(path) + "  " + job.ErrorMessage);
         return MediaSource.FromProbe(job);
     }
 
-    private async Task ImportAsync(string[] files, Lane? lane, double time, bool insert)
+    private async Task ImportAsync(string[] files, Lane? lane, double time, bool insert, string? part = null, bool? create = null)
     {
         if (_busy || files.Length == 0 || _recording != null || _closed) return;
         _busy = true;
@@ -62,7 +64,8 @@ public partial class MontageWindow
             }
             await Task.WhenAll(Enumerable.Range(0, files.Length).Select(Probe));
             if (_closed) return;
-            var next = _project;
+            var next = create.HasValue ? _project.AddTrack(create.Value) : _project;
+            if (create.HasValue) lane = (Lane)_project.Levels.Count;
             EditClip? firstAdded = null;
             for (int i = 0; i < loaded.Length; ++i)
             {
@@ -73,18 +76,24 @@ public partial class MontageWindow
                 try
                 {
                     Lane target = lane ?? (source.HasVideo ? Lane.Video : Lane.Music);
-                    var result = next.Add(source, target, time);
+                    if (part is "Video" or "Audio" && (part == "Video") != next.IsVideo(target))
+                        throw new InvalidDataException("Выберите дорожку нужного типа.");
+                    var range = RangeFor(source);
+                    var result = next.Add(source, target, time, range.From, range.Until, part == "Video");
                     var added = result.Track(target).Last(c => next.Find(c.Id) == null);
+                    if (target == Lane.Cutaway && part == "Linked" && source.HasAudio)
+                        result = result.Update(added with { Gain = 1 });
                     firstAdded ??= added;
                     next = result;
-                    if (target != Lane.Video) time = added.End;
+                    time = added.End;
                 }
                 catch (InvalidDataException ex) { errors[i] = ex.Message; }
             }
             if (firstAdded != null)
             {
                 Commit(next, firstAdded.Id);
-                SeekTo(firstAdded.Start);
+                if (create.HasValue) RowScroll.Value = create.Value ? 0 : RowScroll.Maximum;
+                HideSource(this,new RoutedEventArgs());
             }
             else UpdateTitle();
             Notify(errors.FirstOrDefault(e => e != null) ?? (insert
@@ -119,20 +128,32 @@ public partial class MontageWindow
         else AddFiles(sender, e);
     }
 
-    private async void BinDoubleClick(object sender, MouseButtonEventArgs e)
+    private void BinDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (Bin.SelectedItem is MediaSource source) await ImportAsync([source.Path], null, _time, true);
+        if (!_busy && _recording == null && Bin.SelectedItem is MediaSource source) OpenSource(source);
     }
     private void BinDown(object sender, MouseButtonEventArgs e) => _binStart = e.GetPosition(Bin);
     private void BinMove(object sender, MouseEventArgs e)
     {
         if (e.LeftButton != MouseButtonState.Pressed || Bin.SelectedItem is not MediaSource source ||
             (e.GetPosition(Bin) - _binStart).Length < SystemParameters.MinimumHorizontalDragDistance) return;
-        DragDrop.DoDragDrop(Bin, new DataObject(DataFormats.FileDrop, new[] { source.Path }), DragDropEffects.Copy);
+        var data = new DataObject(DataFormats.FileDrop, new[] { source.Path });
+        data.SetData("RenderPard.Part", "Linked");
+        DragDrop.DoDragDrop(Bin, data, DragDropEffects.Copy);
     }
+
+    private void PreviewLaneDrop(object sender, DragEventArgs e)
+    {
+        var p = e.GetPosition(Timeline);
+        Timeline.DropHint(p.X >= 0 && p.X <= Timeline.ActualWidth && e.Data.GetDataPresent(DataFormats.FileDrop)
+            ? Timeline.NewLaneAt(p.Y) : null);
+    }
+
+    private void ClearLaneDrop(object sender, DragEventArgs e) => Timeline.DropHint(null);
 
     private async void DropFiles(object sender, DragEventArgs e)
     {
+        Timeline.DropHint(null);
         if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths || _recording != null || _busy) return;
         if (paths.Length == 1 && string.Equals(Path.GetExtension(paths[0]), ".rpedit", StringComparison.OrdinalIgnoreCase))
         {
@@ -140,10 +161,13 @@ public partial class MontageWindow
             return;
         }
         var p = e.GetPosition(Timeline);
-        var track = p.X >= 0 && p.X <= Timeline.ActualWidth ? TimelineView.LaneAt(p.Y) : null;
+        var track = p.X >= 0 && p.X <= Timeline.ActualWidth ? Timeline.LaneAt(p.Y) : null;
         var binPoint = e.GetPosition(Bin);
         bool inBin = new Rect(Bin.RenderSize).Contains(binPoint);
-        await ImportAsync(paths, track, track.HasValue ? Timeline.Time(p.X) : _time, !inBin);
+        var part = e.Data.GetData("RenderPard.Part") as string;
+        bool? create = p.X >= 0 && p.X <= Timeline.ActualWidth ? Timeline.NewLaneAt(p.Y) : null;
+        if (part != null && !track.HasValue && !create.HasValue) { Notify("Перетащите на нужную дорожку."); return; }
+        await ImportAsync(paths, track, track.HasValue || create.HasValue ? Timeline.Time(p.X) : _time, !inBin, part, create);
     }
 
     private async void Replace(object sender, RoutedEventArgs e)
@@ -157,13 +181,15 @@ public partial class MontageWindow
         {
             var source = await ReadAsync(dialog.FileName);
             if (_closed || _project.Find(old.Id) != old) return;
-            if (source.Duration < old.Length - .001 &&
+            var range = RangeFor(source);
+            if (range.Until - range.From < old.Length * old.Rate - .001 &&
                 MessageBox.Show(this, L("Новый файл короче. Укоротить клип до его длительности?", "The source is shorter. Shorten this clip?"),
                     Title, MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-            var next = _project.Replace(old.Id, source);
+            var next = _project.Update(old with { Source = source, In = range.From,
+                Out = Math.Min(range.Until,range.From + old.Length * old.Rate) });
             Register(source);
             Commit(next, old.Id);
-            SeekTo(old.Start);
+
             Notify(L("Клип заменён. Вход и выход можно изменить справа.", "Clip replaced. Adjust in and out on the right."));
         }
         catch (OperationCanceledException) { }
@@ -230,8 +256,11 @@ public partial class MontageWindow
             _busy = true;
             var project = await Task.Run(() => EditSequence.LoadAsync(path));
             if (_closed) return;
+            HideSource(this,new RoutedEventArgs());
+            _ranges.Clear();
             _undo.Clear();
             _redo.Clear();
+            _fitRange = 0;
             _projectPath = path;
             _project = _saved = project;
             _selected = project.Clips.FirstOrDefault()?.Id ?? Guid.Empty;
@@ -253,18 +282,21 @@ public partial class MontageWindow
     {
         if (_recording != null || _busy) return;
         Pause();
-        if (_project.Duration <= 0)
-        {
-            Notify(L("Добавьте хотя бы один ролик на основную дорожку.", "Add video to the main track first."));
-            return;
-        }
-        ExportInfo.Text = FormatLabel.Text + "    " + Stamp(_project.Duration);
+        ExportButton.IsEnabled = _project.Duration > 0;
+        HideSource(this,new RoutedEventArgs());
+        Codec.SelectedIndex = _project.Profile?.Codec ?? 0;
+        Bitrate.Text = Seconds((_project.Profile?.Kbps ?? 12000)/1000d);
+        NoAudio.IsChecked = _project.Profile?.Audio == false;
+        ExportType.SelectedIndex = _project.Profile?.Sticker == true ? 1 : 0;
+        PresetName.Text = _project.Profile != null && _userProfiles.Contains(_project.Profile) ? _project.Profile.Name : "";
+        UpdateOutput();
         ExportPanel.Visibility = Visibility.Visible;
     }
     private void HideExport(object sender, RoutedEventArgs e) => ExportPanel.Visibility = Visibility.Collapsed;
 
     private void Export(object sender, RoutedEventArgs e)
     {
+        if (ExportType.SelectedIndex == 1) { ExportStickers(); return; }
         if (!Parse(Bitrate.Text, out double rate) || rate is < .1 or > 500)
         {
             MessageBox.Show(this, L("Выберите битрейт от 0,1 до 500 Мбит/с.", "Use a bitrate between 0.1 and 500 Mbps."), Title);
@@ -273,13 +305,13 @@ public partial class MontageWindow
         var dialog = new SaveFileDialog
         {
             Filter = "MP4 (*.mp4)|*.mp4", DefaultExt = ".mp4", FileName = Path.GetFileNameWithoutExtension(_projectPath ?? "Montage") + ".mp4",
-            InitialDirectory = Path.GetDirectoryName(_project.Track(Lane.Video).First().Source.Path)
+            InitialDirectory = Path.GetDirectoryName(_project.Clips.First(c => _project.IsVideo(c.Lane)).Source.Path)
         };
         if (dialog.ShowDialog(this) != true) return;
         try
         {
             var codec = Codec.SelectedIndex switch { 0 => VideoCodec.H264_Nvenc, 1 => VideoCodec.H265_Nvenc, _ => VideoCodec.H264 };
-            var job = Snapshot().CreateExport(dialog.FileName, codec, (int)Math.Round(rate * 1000));
+            var job = Snapshot().CreateExport(dialog.FileName, codec, (int)Math.Round(rate * 1000), NoAudio.IsChecked != true);
             job.AllowOverwrite = File.Exists(dialog.FileName);
             _enqueue(job);
             ExportPanel.Visibility = Visibility.Collapsed;
@@ -322,6 +354,8 @@ public partial class MontageWindow
         _tick.Stop();
         _stop.Cancel();
         _recording?.Dispose();
+        _sourceTick.Stop();
+        SourceMonitor.Close();
         Monitor.Close();
         _cache.Dispose();
         base.OnClosed(e);

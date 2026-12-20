@@ -1,0 +1,73 @@
+<Window x:Class="RenderPard.UI.Editor.FrameWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:editor="clr-namespace:RenderPard.UI.Editor"
+ Title="{DynamicResource MontageFrameSize}" Background="#16181D" Foreground="White"
+ Width="894" Height="584" MinWidth="760" MinHeight="540" WindowStartupLocation="CenterOwner"
+ PreviewKeyDown="KeyPressed">
+    <Window.Resources>
+        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Height" Value="31"/>
+            <Setter Property="Margin" Value="3"/>
+            <Setter Property="Padding" Value="6,0"/>
+        </Style>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#CCD2DD"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="Slider">
+            <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <Setter Property="Maximum" Value="1"/>
+            <EventSetter Event="ValueChanged" Handler="Changed"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="18">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="316"/></Grid.ColumnDefinitions>
+        <TextBlock x:Name="ClipLabel" TextTrimming="CharacterEllipsis" Foreground="#FFB54A" FontWeight="SemiBold" Margin="0,0,8,12"/>
+        <TextBlock x:Name="FormatTitle" Grid.Column="1" Margin="16,0,0,12" FontSize="16" FontWeight="SemiBold"/>
+        <Border Grid.Row="1" Background="#0C0D10" CornerRadius="6" Padding="12">
+            <Grid>
+                <Viewbox Stretch="Uniform">
+                    <editor:PreviewMonitor x:Name="Picture" ClipToBounds="True"
+                        MouseLeftButtonDown="PanStart" MouseMove="PanMove" MouseLeftButtonUp="PanEnd" MouseWheel="Wheel"/>
+                </Viewbox>
+                <TextBlock x:Name="Empty" HorizontalAlignment="Center"/>
+            </Grid>
+        </Border>
+        <StackPanel Grid.Row="1" Grid.Column="1" Margin="14,0,0,0">
+            <UniformGrid Rows="1">
+                <Button Content="16:9" x:Name="Landscape" Tag="1920x1080" Click="Preset"/>
+                <Button Content="9:16" x:Name="Portrait" Tag="1080x1920" Click="Preset"/>
+                <Button Content="1:1" x:Name="Square" Tag="1080x1080" Click="Preset"/>
+            </UniformGrid>
+            <DockPanel Margin="3,7">
+                <TextBox x:Name="W" Width="78" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" TextChanged="ResizeFrame"/>
+                <Button Content="⇄" Width="32" Click="Swap"/>
+                <TextBox x:Name="H" Width="78" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" TextChanged="ResizeFrame"/>
+                <Button x:Name="Original" Click="OriginalSize"/>
+            </DockPanel>
+            <TextBlock x:Name="Help" FontSize="11" Margin="4,0,0,12"/>
+            <StackPanel x:Name="ClipSettings">
+                <UniformGrid Rows="1">
+                    <Button x:Name="FitButton" Click="Fit"/>
+                    <Button x:Name="FillButton" Click="FillFrame"/>
+                </UniformGrid>
+                <StackPanel x:Name="PanPanel" Margin="4,10">
+                    <TextBlock x:Name="ZoomLabel" Margin="0,0,0,4"/>
+                    <Slider x:Name="Zoom" Maximum="10" Minimum="1" Value="1" SmallChange=".05"/>
+                    <DockPanel Margin="0,8,0,0"><TextBlock Width="25" Text="X"/><Slider x:Name="PanX" Value=".5"/></DockPanel>
+                    <DockPanel Margin="0,8,0,0"><TextBlock Width="25" Text="Y"/><Slider x:Name="PanY" Value=".5"/></DockPanel>
+                </StackPanel>
+                <Button x:Name="CenterButton" Click="Center"/>
+                <CheckBox x:Name="All" Margin="4,12,0,6" Foreground="White"/>
+                <TextBlock x:Name="Scope" FontSize="11" TextWrapping="Wrap" Margin="4,1"/>
+            </StackPanel>
+        </StackPanel>
+        <TextBlock x:Name="Info" Grid.Row="2" Margin="0,14,0,0" TextWrapping="Wrap"/>
+        <UniformGrid Grid.Row="2" Grid.Column="1" Rows="1" Margin="14,14,0,0">
+            <Button Content="{DynamicResource MontageCancel}" IsCancel="True"/>
+            <Button x:Name="ApplyButton" Background="#FFB54A" Foreground="#131418" FontWeight="SemiBold" IsDefault="True" Click="Apply"/>
+        </UniformGrid>
+    </Grid>
+</Window>
