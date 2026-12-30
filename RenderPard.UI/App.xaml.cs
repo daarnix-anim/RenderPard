@@ -21,6 +21,16 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Chrome owns this process and its standard streams for one download.
+        // Do not forward it to the interactive instance or show any startup dialogs.
+        if (e.Args.FirstOrDefault()?.StartsWith("chrome-extension://", StringComparison.Ordinal) == true)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            int result = e.Args[0] == ChromeHost.Origin
+                ? Task.Run(ChromeHost.RunAsync).GetAwaiter().GetResult() : 1;
+            Shutdown(result);
+            return;
+        }
 
         // Load language dictionary
         var langDict = new ResourceDictionary();

@@ -57,6 +57,18 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    private void YouTube_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel.IsFfmpegMissing || _viewModel.IsDownloading)
+        {
+            MessageBox.Show(this, (string)FindResource("YtNeedFfmpeg"), "YouTube");
+            return;
+        }
+        var dialog = new YouTubeWindow { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.SavedFile is { } path)
+            _viewModel.OpenMontageFiles([path]);
+    }
+
     private void Window_StateChanged(object sender, EventArgs e)
     {
         if (this.WindowState == WindowState.Minimized)

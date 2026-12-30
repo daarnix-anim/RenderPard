@@ -86,6 +86,8 @@ internal static partial class Program
     private static async Task RunAsync()
     {
         Check(Engine.IsAvailable, "FFmpeg and FFprobe available");
+        TestYouTube();
+        await TestYouTubeProgressAsync();
         await Make("-f lavfi -i testsrc2=s=640x360:r=30:d=2 -f lavfi -i sine=d=2 -c:v libx264 -preset ultrafast -c:a aac input.mp4");
         await Make("-display_rotation 90 -i input.mp4 -c copy rotated.mp4");
         await Make("-f lavfi -i color=red@0:s=640x360:r=30:d=1,format=argb,drawbox=x=40:y=40:w=100:h=100:color=blue@1:t=fill:replace=1 -c:v qtrle alpha.mov");

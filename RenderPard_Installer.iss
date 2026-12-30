@@ -1,7 +1,7 @@
 [Setup]
 ; App Information
 AppName=RenderPard
-AppVersion=1.8.2
+AppVersion=1.8.3
 AppPublisher=RenderPard
 AppPublisherURL=https://anipard.ru
 AppSupportURL=https://anipard.ru
@@ -18,7 +18,7 @@ CloseApplications=force
 
 ; Output settings
 OutputDir=Output
-OutputBaseFilename=RenderPard_Setup_v1.8.2
+OutputBaseFilename=RenderPard_Setup_v1.8.3
 
 ; Compression
 Compression=lzma2/ultra64
@@ -34,6 +34,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 ; Use a clean win-x64 publish. Do not ship debug symbols or legacy AnyCPU assets.
 Source: "PublishOutput\*"; Excludes: "*.pdb,runtimes\*,PdfiumViewer.dll,PdfiumViewer.resources.dll"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Registry]
+Root: HKLM; Subkey: "Software\Google\Chrome\NativeMessagingHosts\ru.anipard.renderpard"; ValueType: string; ValueName: ""; ValueData: "{app}\ru.anipard.renderpard.json"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "Software\Chromium\NativeMessagingHosts\ru.anipard.renderpard"; ValueType: string; ValueName: ""; ValueData: "{app}\ru.anipard.renderpard.json"; Flags: uninsdeletekey
 
 [InstallDelete]
 ; Only obsolete files shipped by the previous AnyCPU installer.

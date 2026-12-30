@@ -18,13 +18,17 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <ApplicationIcon>icon.ico</ApplicationIcon>
-    <Version>1.8.2</Version>
-    <AssemblyVersion>1.8.2.0</AssemblyVersion>
-    <FileVersion>1.8.2.0</FileVersion>
+    <Version>1.8.3</Version>
+    <AssemblyVersion>1.8.3.0</AssemblyVersion>
+    <FileVersion>1.8.3.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <Resource Include="icon.ico" />
+    <Content Include="ru.anipard.renderpard.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\RenderPard.Chrome\*.js;..\RenderPard.Chrome\manifest.json"
+             Link="RenderPard.Chrome\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="RenderPard.Tests" />
     <Content Include="icon_Telegram.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

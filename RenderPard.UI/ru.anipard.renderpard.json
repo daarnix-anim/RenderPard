@@ -1,0 +1,7 @@
+{
+  "name": "ru.anipard.renderpard",
+  "description": "RenderPard YouTube clips",
+  "path": "RenderPard.UI.exe",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://cgoehhillpngbfcgeljbnalfdfejokno/"]
+}
