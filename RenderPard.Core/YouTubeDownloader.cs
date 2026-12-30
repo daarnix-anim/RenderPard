@@ -55,7 +55,9 @@ public static class YouTubeDownloader
             // Seek the remote streams before decoding. Re-encode the cut to avoid leading keyframe padding.
             Add("--download-sections", FormattableString.Invariant(
                     $"*{range.Start.TotalSeconds:0.###}-{range.End.TotalSeconds:0.###}"),
-                "--force-keyframes-at-cuts", "--downloader-args",
+                // yt-dlp's socket timeout does not apply to FFmpeg's remote inputs (microseconds).
+                "--force-keyframes-at-cuts", "--downloader-args", "ffmpeg_i:-rw_timeout 12000000",
+                "--downloader-args",
                 "ffmpeg_o:-c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart -progress pipe:2");
         }
         Add("--", "https://www.youtube.com/watch?v=" + video.Id);
@@ -83,17 +85,26 @@ public static class YouTubeDownloader
     }
 
     public static async Task<string> DownloadAsync(YouTubeVideo video, VideoRange? range, int resolution,
-        string folder, IProgress<DownloadProgress> progress, CancellationToken token, string? customName = null)
+        string folder, IProgress<DownloadProgress> progress, CancellationToken token, string? customName = null,
+        bool localCut = false)
     {
+        if (localCut && (range == null || range.Start < TimeSpan.Zero || range.Duration <= TimeSpan.Zero))
+            throw new ArgumentException(nameof(range));
         var (downloader, runtime) = await PrepareAsync(progress, token);
         var directory = Directory.CreateDirectory(Path.Combine(folder,
             ".renderpard-" + Guid.NewGuid().ToString("N")));
         try
         {
-            string title = await RunAsync(Command(downloader, runtime, directory.FullName, video, range, resolution),
-                range, progress, TimeSpan.FromSeconds(90), token);
-            progress.Report(new(DownloadStage.Checking));
+            var remoteRange = localCut ? null : range;
+            string title = await RunAsync(Command(downloader, runtime, directory.FullName, video, remoteRange, resolution),
+                remoteRange, progress, TimeSpan.FromSeconds(90), token);
             var file = Path.Combine(directory.FullName, "video.mp4");
+            if (localCut)
+            {
+                File.Move(file, Path.Combine(directory.FullName, "source.mp4"));
+                await CutLocalAsync(directory.FullName, range!, progress, token);
+            }
+            progress.Report(new(DownloadStage.Checking));
             var probe = new TranscodeTask { SourceFilePath = file };
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(90));
@@ -122,6 +133,24 @@ public static class YouTubeDownloader
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    internal static async Task CutLocalAsync(string directory, VideoRange range,
+        IProgress<DownloadProgress> progress, CancellationToken token)
+    {
+        var info = new ProcessStartInfo(FFmpegWrapper.ResolveFfmpegPath())
+        {
+            WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        foreach (var arg in new[] {
+            "-nostdin", "-v", "error", "-ss", VideoRange.Display(range.Start), "-i", "source.mp4",
+            "-t", VideoRange.Display(range.Duration), "-map", "0:v:0", "-map", "0:a:0?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-progress", "pipe:2", "video.mp4" })
+            info.ArgumentList.Add(arg);
+        progress.Report(new(DownloadStage.Clip, 0));
+        await RunAsync(info, range, progress, TimeSpan.FromSeconds(90), token);
     }
 
     internal static string SaveAutomatic(string source, string folder, string title, string id, VideoRange? range, int actual)
@@ -172,7 +201,8 @@ public static class YouTubeDownloader
                 if (update.Stage == DownloadStage.Waiting && last != null) return;
                 if (last?.Stage == update.Stage && last.Bytes == update.Bytes && last.Percent == update.Percent) return;
                 last = update;
-                idle.CancelAfter(idleLimit);
+                idle.CancelAfter(range != null && update.Stage == DownloadStage.Waiting &&
+                    idleLimit > TimeSpan.FromSeconds(25) ? TimeSpan.FromSeconds(25) : idleLimit);
                 progress.Report(update);
             }
         }
@@ -207,6 +237,9 @@ public static class YouTubeDownloader
         await done;
         token.ThrowIfCancellationRequested();
         if (idle.IsCancellationRequested) throw new TimeoutException();
+        // Windows FFmpeg returns AVERROR(ETIMEDOUT) as an unsigned process exit code.
+        if (range != null && error.EndsWith("ffmpeg exited with code 4294967158", StringComparison.Ordinal))
+            throw new TimeoutException();
         if (process.ExitCode != 0) throw new InvalidOperationException(error);
         return title.StartsWith('"') ? JsonSerializer.Deserialize<string>(title) ?? "" : "";
     }

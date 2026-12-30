@@ -1,7 +1,7 @@
 [Setup]
 ; App Information
 AppName=RenderPard
-AppVersion=1.8.3
+AppVersion=1.8.4
 AppPublisher=RenderPard
 AppPublisherURL=https://anipard.ru
 AppSupportURL=https://anipard.ru
@@ -18,7 +18,7 @@ CloseApplications=force
 
 ; Output settings
 OutputDir=Output
-OutputBaseFilename=RenderPard_Setup_v1.8.3
+OutputBaseFilename=RenderPard_Setup_v1.8.4
 
 ; Compression
 Compression=lzma2/ultra64

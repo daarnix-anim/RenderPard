@@ -28,11 +28,17 @@ chrome.runtime.onConnect.addListener(panel => {
       if (request.cancel === true) native.postMessage({ cancel: true });
       return;
     }
-    const { id, mode, resolution, from, to } = request;
-    if (mode !== "info" && (typeof id !== "string" || !/^[a-zA-Z0-9_-]{11}$/.test(id) ||
+    const { id, mode, resolution, from, to, file } = request;
+    const isClip = mode === "clip" || mode === "clipLocal";
+    if (mode === "folder" && file !== undefined &&
+        (typeof file !== "string" || file.length > 255 || !/^[^\\/:"*?<>|\x00-\x1f]+\.mp4$/i.test(file))) {
+      report({ state: "invalid" });
+      return;
+    }
+    if (mode !== "info" && mode !== "folder" && (typeof id !== "string" || !/^[a-zA-Z0-9_-]{11}$/.test(id) ||
         ![0, 2160, 1440, 1080, 720, 480, 360].includes(resolution) ||
         !((mode === "full" || mode === "check") && !("from" in request) && !("to" in request) ||
-          mode === "clip" && Number.isInteger(from) && Number.isInteger(to) &&
+          isClip && Number.isInteger(from) && Number.isInteger(to) &&
           from >= 0 && to > from && to <= 2147483647))) {
       report({ state: "invalid" });
       return;
@@ -48,8 +54,9 @@ chrome.runtime.onConnect.addListener(panel => {
         panel.disconnect();
       }
     });
-    const message = mode === "info" ? { mode } : { id, mode, resolution, progress: request.progress === true };
-    if (mode === "clip") Object.assign(message, { from, to });
+    const message = mode === "info" || mode === "folder" ? { mode } : { id, mode, resolution, progress: request.progress === true };
+    if (mode === "folder" && file) message.file = file;
+    if (isClip) Object.assign(message, { from, to });
     native.postMessage(message);
   });
 });

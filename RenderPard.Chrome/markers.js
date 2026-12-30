@@ -49,8 +49,14 @@
   const start = add("button", "", buttons);
   const end = add("button", "", buttons);
   const download = add("button", "Скачать", panel);
+  const retry = add("button", "Скачать целиком и вырезать", panel);
+  retry.title = "Временно скачать весь ролик и сохранить только отмеченный фрагмент";
+  retry.hidden = true;
   const copy = add("button", "Скопировать ссылку с метками", panel);
   const check = add("button", "Проверить связь", panel);
+  const folder = add("button", "Открыть папку", panel);
+  const folderStatus = add("small", "", panel);
+  folderStatus.hidden = true;
   const bar = add("progress", "", panel);
   bar.max = 100;
   bar.hidden = true;
@@ -61,6 +67,33 @@
   document.documentElement.append(host);
 
   let id, from, to, job, mode = "full", checking = false;
+  let savedFile, folderPort, folderStarted, activeRequest, switchToLocal = false;
+  function finishFolder(state) {
+    const port = folderPort;
+    folderPort = null;
+    port?.disconnect();
+    folder.disabled = false;
+    folderStatus.hidden = state === "opened";
+    folderStatus.textContent = state === "invalid" ? "Обновите RenderPard до 1.8.4 или новее." :
+      "Не удалось открыть «Загрузки → RenderPard». Проверьте подключение к приложению.";
+  }
+  folder.onclick = event => {
+    if (!event.isTrusted || folder.disabled) return;
+    folder.disabled = true;
+    folderStatus.hidden = true;
+    folderStarted = Date.now();
+    try {
+      const port = folderPort = chrome.runtime.connect({ name: "clip" });
+      port.onMessage.addListener(({ state }) => {
+        if (folderPort === port) finishFolder(state);
+      });
+      port.onDisconnect.addListener(() => {
+        void chrome.runtime.lastError;
+        if (folderPort === port) finishFolder("unavailable");
+      });
+      port.postMessage(savedFile ? { mode: "folder", file: savedFile } : { mode: "folder" });
+    } catch { finishFolder("unavailable"); }
+  };
   let infoPort, infoStarted;
   function readVersion() {
     infoStarted = Date.now();
@@ -108,6 +141,7 @@
     network: "Не удалось получить данные с YouTube. Проверьте соединение.",
     format: "Для этого разрешения нет подходящего MP4. Выберите «Лучшее доступное».",
     timeout: "Загрузка остановлена. За 90 с не было прогресса. Проверьте подключение и повторите попытку.",
+    clipTimeout: "Загрузка фрагмента остановлена. Сервер не передал данные вовремя. Повторите попытку или скачайте целиком для обрезки.",
     failed: "Проверьте доступ к ролику и попробуйте другое разрешение.",
     unavailable: "В RenderPard нажмите YouTube → Подключить браузер. Затем повторите загрузку."
   };
@@ -118,6 +152,7 @@
       mb.toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + " МБ";
   }
   function updateStatus(text, percent) {
+    retry.hidden = true;
     lastUpdate = Date.now();
     progress.setAttribute("data-waiting", "false");
     progress.hidden = bar.hidden = false;
@@ -127,6 +162,9 @@
   }
   function showStage({ state, percent, bytes, total, speed }) {
     let text = stages[state];
+    if (activeRequest.mode === "clip" && state === "Waiting") text = "Запрашиваем фрагмент по меткам In и Out…";
+    if (activeRequest.mode === "clipLocal" && ["Video", "Audio", "Waiting"].includes(state))
+      text = "Весь ролик для обрезки · " + text;
     if (state === "Video" && !bytes) text = "Ожидание данных от RenderPard…";
     if (Number.isFinite(percent)) text += " · " + Math.floor(percent) + "%";
     if (bytes > 0) text += "\n" + size(bytes) + (total > 0 ? " из " + size(total) : "");
@@ -135,8 +173,19 @@
   }
   function finish(state, file) {
     const port = job;
+    const request = activeRequest;
+    activeRequest = null;
     job = null;
     port?.disconnect();
+    const restart = switchToLocal && state === "cancelled" && request.id === id;
+    switchToLocal = false;
+    if (restart) {
+      begin({ ...request, mode: "clipLocal" });
+      return;
+    }
+    if (state === "saved") savedFile = file;
+    retry.hidden = !(request.mode === "clip" && request.id === id &&
+      ["clipTimeout", "timeout", "failed", "network", "format"].includes(state));
     bar.hidden = true;
     progress.setAttribute("data-waiting", "false");
     checking = false;
@@ -152,8 +201,8 @@
     check.disabled = !!job || !id;
     buttons.hidden = copy.hidden = !partial;
     status.hidden = !partial && !!id;
-    start.textContent = "Начало\n" + (from / 1000).toFixed(3);
-    end.textContent = "Конец\n" + (to == null ? "—" : (to / 1000).toFixed(3));
+    start.textContent = "In · Начало\n" + (from / 1000).toFixed(3);
+    end.textContent = "Out · Конец\n" + (to == null ? "—" : (to / 1000).toFixed(3));
     copy.disabled = !id || !(to > from);
     if (!job) {
       download.disabled = !id || (partial && copy.disabled);
@@ -166,6 +215,7 @@
   }
   function choose(next) {
     mode = next;
+    retry.hidden = true;
     progress.hidden = true;
     refresh();
   }
@@ -178,6 +228,7 @@
     const next = /^[a-zA-Z0-9_-]{11}$/.test(current || "") ? current : null;
     if (id === next) return;
     id = next;
+    retry.hidden = true;
     mode = "full";
     if (!job) progress.hidden = true;
     from = 0;
@@ -199,6 +250,7 @@
       return;
     }
     const ms = Math.round(video.currentTime * 1000);
+    retry.hidden = true;
     if (isStart) from = ms;
     else to = ms;
     refresh();
@@ -207,6 +259,20 @@
   end.onclick = () => mark(false);
   download.onclick = event => run(event, false);
   check.onclick = event => run(event, true);
+  retry.onclick = event => {
+    if (!event.isTrusted || retry.hidden) return;
+    sync();
+    if (retry.hidden || mode !== "clip" || !id || !(to > from)) return;
+    if (job) {
+      if (activeRequest.mode !== "clip" || activeRequest.id !== id || download.disabled) return;
+      switchToLocal = true;
+      download.disabled = true;
+      updateStatus("Останавливаем запрос фрагмента перед загрузкой целиком…");
+      job.postMessage({ cancel: true });
+    } else {
+      begin({ id, mode: "clipLocal", resolution: Number(quality.value), from, to, progress: true });
+    }
+  };
   function run(event, checkOnly) {
     if (!event.isTrusted) return;
     if (job) {
@@ -219,7 +285,13 @@
     const previous = id;
     sync();
     if (previous !== id || !id || (!checkOnly && download.disabled)) return;
-    checking = checkOnly;
+    const request = { id, mode: checkOnly ? "check" : mode, resolution: Number(quality.value), progress: true };
+    if (request.mode === "clip") Object.assign(request, { from, to });
+    begin(request);
+  }
+  function begin(request) {
+    activeRequest = request;
+    checking = request.mode === "check";
     download.disabled = false;
     updateStatus("Подключение к RenderPard…");
     download.textContent = checking ? "Отменить проверку" : "Отменить загрузку";
@@ -236,8 +308,6 @@
         void chrome.runtime.lastError;
         if (job === port) finish("unavailable");
       });
-      const request = { id, mode: checking ? "check" : mode, resolution: Number(quality.value), progress: true };
-      if (request.mode === "clip") Object.assign(request, { from, to });
       port.postMessage(request);
     } catch { finish("unavailable"); }
   };
@@ -257,6 +327,7 @@
   const timer = setInterval(() => {
     if (!host.isConnected) return clearInterval(timer);
     sync();
+    if (folderPort && Date.now() - folderStarted >= 10000) finishFolder("timeout");
     if (infoPort && Date.now() - infoStarted >= 10000) {
       connection.textContent = "Приложение не ответило за 10 с";
       infoPort.disconnect();
@@ -265,6 +336,7 @@
     if (!job || host.hidden) return;
     const seconds = Math.floor((Date.now() - lastUpdate) / 1000);
     if (seconds >= 10) {
+      retry.hidden = download.disabled || activeRequest.mode !== "clip" || activeRequest.id !== id || mode !== "clip";
       const phase = currentStatus.split("\n")[0];
       progress.setAttribute("data-waiting", "true");
       progress.textContent = phase + "\nНет обновлений " + seconds + " с. " +

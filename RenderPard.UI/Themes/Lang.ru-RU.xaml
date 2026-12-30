@@ -23,7 +23,7 @@
     <system:String x:Key="YtHelpClip">Как выбрать фрагмент</system:String>
     <system:String x:Key="YtHelpClipBody">Выберите «Фрагмент» и введите начало и конец, например 5 и 12,5 или 01:05 и 01:12.500. RenderPard запрашивает этот интервал. Трафик зависит от поддержки перемотки на сервере. Готовый MP4 можно сразу открыть в монтаже.</system:String>
     <system:String x:Key="YtHelpBrowser">Из Chrome и Яндекс Браузера</system:String>
-    <system:String x:Key="YtHelpBrowserBody">Нажмите «Подключить браузер». На странице расширений включите режим разработчика и загрузите распакованную папку RenderPard.Chrome. Открыть её можно кнопкой внизу. На YouTube нажмите значок расширения. Скачайте весь ролик или отметьте «Начало» и «Конец» при просмотре. Файлы сохраняются в «Загрузки → RenderPard».</system:String>
+    <system:String x:Key="YtHelpBrowserBody">Нажмите «Подключить браузер». На странице расширений включите режим разработчика и загрузите распакованную папку RenderPard.Chrome. Открыть её можно кнопкой внизу. На YouTube нажмите значок расширения. Скачайте весь ролик или отметьте In и Out при просмотре. Если загрузка фрагмента остановилась, «Скачать целиком и вырезать» временно загрузит весь ролик и сохранит только фрагмент. Кнопка «Открыть папку» покажет результат в «Загрузки → RenderPard».</system:String>
     <system:String x:Key="YtHelpNetwork">Если загрузка задерживается</system:String>
     <system:String x:Key="YtHelpNetworkBody">Через 10 секунд без обновлений появится предупреждение. «Проверить связь» запрашивает форматы ролика без скачивания. Если прокси вернул 502, проверьте настройки подключения приложения. У браузера может быть другой прокси или активный вход в аккаунт.</system:String>
     <system:String x:Key="YtConnectChrome">Подключить браузер</system:String>
@@ -59,7 +59,7 @@
     <system:String x:Key="YtMerging">Сборка MP4…</system:String>
     <system:String x:Key="YtMB">МБ</system:String>
     <system:String x:Key="YtSpeed">МБ/с</system:String>
-    <system:String x:Key="YtTimeout">Нет прогресса 90 секунд. Загрузка остановлена. Проверьте подключение и повторите попытку.</system:String>
+    <system:String x:Key="YtTimeout">Загрузка остановлена. Истекло время ожидания данных. Проверьте подключение и повторите попытку.</system:String>
     <system:String x:Key="YtChecking">Проверка видео…</system:String>
     <system:String x:Key="YtSaved">Файл сохранён</system:String>
     <system:String x:Key="YtCancelled">Загрузка отменена.</system:String>

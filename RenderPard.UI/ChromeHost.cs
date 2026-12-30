@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -49,6 +50,19 @@ internal static class ChromeHost
         return Directory.CreateDirectory(Path.Combine(folder, "RenderPard")).FullName;
     }
 
+    internal static bool ValidFileName(string name) =>
+        name.Length is > 4 and <= 255 && name.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) &&
+        name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && Path.GetFileName(name) == name;
+
+    internal static ProcessStartInfo FolderCommand(string folder, string? name)
+    {
+        if (name != null && !ValidFileName(name)) throw new InvalidDataException();
+        string? path = name == null ? null : Path.Combine(folder, name);
+        var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        return new ProcessStartInfo(explorer, File.Exists(path) ? $"/select,\"{path}\"" : $"\"{folder}\"")
+            { UseShellExecute = false };
+    }
+
     internal static JsonElement Read(Stream input)
     {
         Span<byte> header = stackalloc byte[4];
@@ -77,7 +91,7 @@ internal static class ChromeHost
         output.Flush();
     }
 
-    internal static (YouTubeVideo Video, VideoRange? Range, int Resolution, bool CheckOnly) Parse(JsonElement message)
+    internal static (YouTubeVideo Video, VideoRange? Range, int Resolution, bool CheckOnly, bool LocalCut) Parse(JsonElement message)
     {
         if (message.ValueKind != JsonValueKind.Object ||
             !message.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String ||
@@ -92,12 +106,12 @@ internal static class ChromeHost
         string? mode = message.TryGetProperty("mode", out var value) ? value.ToString() : "clip";
         bool hasStart = message.TryGetProperty("from", out var a);
         bool hasEnd = message.TryGetProperty("to", out var b);
-        if (mode is "full" or "check" && !hasStart && !hasEnd) return (video, null, resolution, mode == "check");
-        if (mode != "clip" || !hasStart || !hasEnd ||
+        if (mode is "full" or "check" && !hasStart && !hasEnd) return (video, null, resolution, mode == "check", false);
+        if (mode is not ("clip" or "clipLocal") || !hasStart || !hasEnd ||
             a.ValueKind != JsonValueKind.Number || b.ValueKind != JsonValueKind.Number ||
             !a.TryGetInt32(out int from) || !b.TryGetInt32(out int to) || from < 0 || to <= from)
             throw new InvalidDataException();
-        return (video, new VideoRange(TimeSpan.FromMilliseconds(from), TimeSpan.FromMilliseconds(to)), resolution, false);
+        return (video, new VideoRange(TimeSpan.FromMilliseconds(from), TimeSpan.FromMilliseconds(to)), resolution, false, mode == "clipLocal");
     }
 
     private sealed class ProgressReporter(Stream output, bool detailed) : IProgress<DownloadProgress>
@@ -133,6 +147,7 @@ internal static class ChromeHost
         var output = Console.OpenStandardOutput();
         using var stop = new CancellationTokenSource();
         string error = "invalid";
+        bool directClip = false;
         try
         {
             var message = Read(input);
@@ -143,7 +158,17 @@ internal static class ChromeHost
                     new { state = "info", version = Version, proxy = EnvironmentProxy }));
                 return 0;
             }
-            var (video, range, resolution, checkOnly) = Parse(message);
+            if (message.ValueKind == JsonValueKind.Object && message.TryGetProperty("mode", out mode)
+                && mode.ToString() == "folder")
+            {
+                string? name = message.TryGetProperty("file", out var file) ? file.GetString() : null;
+                error = "folder";
+                using var explorer = Process.Start(FolderCommand(Downloads(), name));
+                Write(output, "opened");
+                return 0;
+            }
+            var (video, range, resolution, checkOnly, localCut) = Parse(message);
+            directClip = range != null && !localCut;
             bool detailed = message.TryGetProperty("progress", out var flag) && flag.ValueKind == JsonValueKind.True;
             if (!new FFmpegWrapper().IsAvailable)
             {
@@ -172,12 +197,12 @@ internal static class ChromeHost
             var folder = Downloads();
             error = "failed";
             var target = await YouTubeDownloader.DownloadAsync(video, range, resolution, folder,
-                progress, stop.Token);
+                progress, stop.Token, localCut: localCut);
             Write(output, "saved", Path.GetFileName(target));
             return 0;
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { error = "cancelled"; }
-        catch (TimeoutException) { error = "timeout"; }
+        catch (TimeoutException) { error = directClip ? "clipTimeout" : "timeout"; }
         catch (InvalidOperationException ex) { error = Failure(ex.Message); }
         catch (System.Net.Http.HttpRequestException) { error = "network"; }
         catch (UnauthorizedAccessException) { error = "folder"; }

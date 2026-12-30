@@ -35,6 +35,12 @@ internal static partial class Program
             throw new Exception("silent process never timed out");
         }
         catch (TimeoutException) { Check(true, "stop a silent download after inactivity"); }
+        await Make("-f lavfi -i testsrc2=s=180x320:r=30:d=4 -f lavfi -i sine=d=4 -c:v libx264 -preset ultrafast -c:a aac source.mp4");
+        var cut = VideoRange.Parse("1.125", "3.25")!;
+        await YouTubeDownloader.CutLocalAsync(Root, cut, new TransferObserver(), CancellationToken.None);
+        var cutFile = await Prepare("unused.mp4", source: "video.mp4");
+        Check(cutFile.VideoWidth == 180 && Math.Abs(cutFile.DurationSeconds - 2.125) < .05 &&
+            (await Info("video.mp4")).Contains("aac"), "local fallback preserves vertical picture, audio and In/Out");
         Check(ChromeHost.Failure("ERROR: Unable to connect to proxy") == "proxy" &&
             ChromeHost.Failure("ERROR: Requested format is not available") == "format",
             "browser distinguishes connectivity and format errors");
@@ -65,6 +71,10 @@ internal static partial class Program
         var command = YouTubeDownloader.Command("yt-dlp.exe", "deno.exe", Root, video!, range);
         var args = command.ArgumentList;
         Check(command.RedirectStandardInput, "yt-dlp never inherits the browser's blocking input channel");
+        Check(args.Contains("ffmpeg_i:-rw_timeout 12000000"), "bound remote FFmpeg reads independently of yt-dlp");
+        Check(ChromeHost.ValidFileName("Клип [01 — 02] (2).mp4") &&
+            !new[] { "../bad.mp4", @"..\bad.mp4", @"C:\bad.mp4", "bad:stream.mp4", "bad.exe", "\".mp4" }
+                .Any(ChromeHost.ValidFileName), "Explorer accepts only a single MP4 filename");
         Check(args.Contains("--progress-template") && args.Contains("--newline") &&
             !args.Contains("--no-progress"), "emit live progress while the process runs");
         var transfer = DownloadProgress.Parse("RP|downloading|h264|none|1048576|4194304|524288", null);
@@ -101,6 +111,9 @@ internal static partial class Program
         var full = ChromeHost.Parse(JsonSerializer.SerializeToElement(new { id, mode = "full", resolution = 1080 }));
         Check(full.Range == null && full.Resolution == 1080, "full video and resolution without markers");
         var partial = ChromeHost.Parse(JsonSerializer.SerializeToElement(new { id, mode = "clip", from = 3250, to = 7750, resolution = 720 }));
+        var local = ChromeHost.Parse(JsonSerializer.SerializeToElement(new { id, mode = "clipLocal", from = 3250, to = 7750, resolution = 720 }));
+        Check(local.LocalCut && local.Range == partial.Range && !partial.LocalCut &&
+            !full.LocalCut && !probe.LocalCut, "only an explicit local cut may download a full source for a clip");
         Check(partial.Range == clip.Range && partial.Resolution == 720 &&
             YouTubeDownloader.Formats(720).Contains("[width<=720]") &&
             YouTubeDownloader.Formats(720).Contains("[height<=720]"), "short-side limit on landscape and vertical clips");
@@ -113,6 +126,11 @@ internal static partial class Program
         Check(Save("Пример: ролик?", null, 1080) == "Пример ролик [1080p].mp4" &&
             Save("Пример: ролик?", null, 1080) == "Пример ролик [1080p] (2).mp4",
             "automatic title, actual quality and collision handling");
+        const string saved = "Пример ролик [1080p] (2).mp4";
+        Check(ChromeHost.FolderCommand(Root, saved).Arguments == "/select,\"" + PathFor(saved) + "\"" &&
+            ChromeHost.FolderCommand(Root, "deleted.mp4").Arguments == "\"" + Root + "\"" &&
+            ChromeHost.FolderCommand(Root, null).Arguments == "\"" + Root + "\"",
+            "select saved file in Explorer or open the folder if the file moved");
         Check(Save("..//Пример", partial.Range, 720) == "Пример [00-00-03.25 — 00-00-07.75] [720p].mp4" &&
             Save("NUL.txt", null, 360).StartsWith("_NUL") && Save("?", null, 480).Contains(id),
             "safe clip names and fallback for empty titles");

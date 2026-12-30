@@ -23,7 +23,7 @@
     <system:String x:Key="YtHelpClip">Select a clip</system:String>
     <system:String x:Key="YtHelpClipBody">Choose “Clip” and enter the start and end, for example 5 and 12.5 or 01:05 and 01:12.500. RenderPard requests this interval. Traffic depends on server support for seeking. Open the MP4 in the editor when it is ready.</system:String>
     <system:String x:Key="YtHelpBrowser">From Chrome or Yandex Browser</system:String>
-    <system:String x:Key="YtHelpBrowserBody">Click “Connect browser”. On the extensions page enable developer mode and load the unpacked RenderPard.Chrome folder. The button below opens it. On YouTube click the extension icon. Save the full video or mark the start and end as you watch. Files go to Downloads → RenderPard.</system:String>
+    <system:String x:Key="YtHelpBrowserBody">Click “Connect browser”. On the extensions page enable developer mode and load the unpacked RenderPard.Chrome folder. The button below opens it. On YouTube click the extension icon. Save the full video or mark In and Out as you watch. If a clip stalls, “Download full video and trim” downloads a temporary copy and keeps only the clip. “Open folder” shows the result in Downloads → RenderPard.</system:String>
     <system:String x:Key="YtHelpNetwork">If the download stalls</system:String>
     <system:String x:Key="YtHelpNetworkBody">A warning appears after 10 seconds without updates. “Test connection” checks the available formats without downloading video. If the proxy returned 502, check the app’s network settings. Your browser may use another proxy or a signed-in session.</system:String>
     <system:String x:Key="YtConnectChrome">Connect browser</system:String>
@@ -59,7 +59,7 @@
     <system:String x:Key="YtMerging">Assembling MP4…</system:String>
     <system:String x:Key="YtMB">MB</system:String>
     <system:String x:Key="YtSpeed">MB/s</system:String>
-    <system:String x:Key="YtTimeout">No progress for 90 seconds. Download stopped. Check your connection and try again.</system:String>
+    <system:String x:Key="YtTimeout">Download stopped while waiting for data. Check your connection and try again.</system:String>
     <system:String x:Key="YtChecking">Checking the video…</system:String>
     <system:String x:Key="YtSaved">Saved to</system:String>
     <system:String x:Key="YtCancelled">Download cancelled.</system:String>

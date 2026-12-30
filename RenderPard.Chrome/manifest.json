@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "RenderPard • YouTube",
   "description": "Скачивайте видео YouTube и Shorts целиком или по фрагментам. Выбирайте разрешение MP4.",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtZotVntp1Wreqco/A48XlHhbCHixmWNZtxWge8GOxkHtt2NSdRXO6yY58r7kn5zStK/6muMuy1SL3iItbOhHXffpzfzaWvDzBNGxngpzoTVV+9yBQTntgLUyJJFPLIY7syWYAMWVZ/eh4NNa50MpCxkdt9hWkkKUviclXYsdcTwKzxsU3nuxEkNzoj84f45srkLJE0AHfsE+5a8cVnaJyv+ybX0HW6M7SEqvnfABx9TVbWUjdXVcRbQwBArKOzQE/oRTg6XCLbCxq55TpOSPwMbY1tlnlwmH7h9+bFn2MDCGG3BC7qIipEC3K8DjFKuU2QgicV4RYoXu8wW7LWdehwIDAQAB",
   "permissions": ["activeTab", "scripting", "nativeMessaging"],
   "action": { "default_title": "RenderPard • Скачать с YouTube" },
